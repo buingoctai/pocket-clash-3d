@@ -1,0 +1,195 @@
+// Quản lý giao diện: Sảnh chờ, HUD, widget điểm chạm, thanh lực, banner, bảng bài tập.
+import { HIT_LIMIT, colorOf, groupOf, GROUP_NAME } from './constants.js';
+import { DRILLS, LEVEL_NAMES } from './training.js';
+
+const $ = (id) => document.getElementById(id);
+
+export function hitLabel(a, b) {
+  const parts = [];
+  if (b > 0.15) parts.push('Cule'); else if (b < -0.15) parts.push('Trô bi');
+  if (a > 0.15) parts.push('Áp-phê phải'); else if (a < -0.15) parts.push('Áp-phê trái');
+  return parts.length ? parts.join(' + ') : 'Tâm bi';
+}
+export function elevLabel(e) {
+  if (e < 5) return 'Cơ thẳng';
+  if (e < 20) return 'Nâng nhẹ';
+  if (e < 35) return 'Massé (cong bi) với áp-phê';
+  return 'Massé / Nhảy bi khi đánh mạnh';
+}
+
+export class UI {
+  constructor() {
+    this.cb = {};
+    this.bannerTimer = 0;
+    this.el = (id) => $(id);
+    this.bindModals();
+    this.bindHit();
+    this.bindPower();
+    this.bindHud();
+    this.buildDrillSelect();
+  }
+  on(name, fn) { this.cb[name] = fn; }
+  emit(name, ...a) { if (this.cb[name]) this.cb[name](...a); }
+
+  show(id) { $(id).classList.remove('hidden'); }
+  hide(id) { $(id).classList.add('hidden'); }
+
+  bindModals() {
+    $('btnTraining').onclick = () => this.emit('startTraining');
+    $('btnMatch').onclick = () => { this.hide('lobby'); this.show('matchSetup'); this.emit('ui'); };
+    $('btnSetupBack').onclick = () => { this.hide('matchSetup'); this.show('lobby'); };
+    this.matchOpts = { mode: 'ai', level: 'medium' };
+    for (const b of document.querySelectorAll('#segMode .seg-btn')) b.onclick = () => {
+      document.querySelectorAll('#segMode .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      this.matchOpts.mode = b.dataset.mode; $('aiLevelBox').classList.toggle('hidden', b.dataset.mode !== 'ai');
+    };
+    for (const b of document.querySelectorAll('#segLevel .seg-btn')) b.onclick = () => {
+      document.querySelectorAll('#segLevel .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+      this.matchOpts.level = b.dataset.level;
+    };
+    $('btnSetupStart').onclick = () => { this.hide('matchSetup'); this.emit('startMatch', { ...this.matchOpts }); };
+    const help = () => { this.show('help'); this.emit('ui'); };
+    $('btnHelpLobby').onclick = help; $('btnHelp').onclick = help;
+    $('btnHelpClose').onclick = () => this.hide('help');
+    $('btnSoundLobby').onclick = () => this.emit('toggleSound');
+    $('btnSound').onclick = () => this.emit('toggleSound');
+    $('btnBack').onclick = () => this.emit('toLobby');
+    $('btnResultLobby').onclick = () => { this.hide('result'); this.emit('toLobby'); };
+    $('btnRematch').onclick = () => { this.hide('result'); this.emit('rematch'); };
+  }
+
+  setSound(on) {
+    $('btnSound').textContent = on ? '🔊' : '🔇';
+    $('btnSoundLobby').textContent = `${on ? '🔊' : '🔇'} Âm thanh: ${on ? 'Bật' : 'Tắt'}`;
+  }
+
+  // ---- Điểm chạm bi cái ----
+  bindHit() {
+    const ball = $('hitBall'); this.hit = { a: 0, b: 0 };
+    const set = (e) => {
+      const r = ball.getBoundingClientRect();
+      let x = ((e.clientX - r.left) / r.width) * 2 - 1, y = -(((e.clientY - r.top) / r.height) * 2 - 1);
+      const l = Math.hypot(x, y); if (l > HIT_LIMIT) { x *= HIT_LIMIT / l; y *= HIT_LIMIT / l; }
+      this.setHit(x, y, true);
+    };
+    let down = false;
+    ball.addEventListener('pointerdown', (e) => { down = true; ball.setPointerCapture(e.pointerId); set(e); });
+    ball.addEventListener('pointermove', (e) => { if (down) set(e); });
+    ball.addEventListener('pointerup', () => { down = false; });
+    $('btnHitReset').onclick = () => this.setHit(0, 0, true);
+  }
+  setHit(a, b, notify) {
+    this.hit.a = a; this.hit.b = b;
+    const r = $('hitBall').getBoundingClientRect(); const w = r.width || 96;
+    const dot = $('hitDot');
+    dot.style.left = `${(a + 1) / 2 * w - 6}px`; dot.style.top = `${(1 - b) / 2 * w - 6}px`;
+    $('hitLabel').textContent = hitLabel(a, b);
+    if (notify) this.emit('hit', a, b);
+  }
+
+  // ---- Thanh lực ----
+  bindPower() {
+    const bar = $('powerBar'); let drag = false;
+    const calc = (e) => { const r = bar.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)); };
+    bar.addEventListener('pointerdown', (e) => { drag = true; bar.setPointerCapture(e.pointerId); this.emit('powerStart'); this.emit('power', calc(e)); });
+    bar.addEventListener('pointermove', (e) => { if (drag) this.emit('power', calc(e)); });
+    bar.addEventListener('pointerup', (e) => { if (!drag) return; drag = false; this.emit('powerRelease', calc(e)); });
+    bar.addEventListener('pointercancel', () => { drag = false; this.emit('powerCancel'); });
+  }
+  setPower(p) {
+    const pct = Math.round(p * 100);
+    $('powerFill').style.height = `${pct}%`;
+    $('powerFill').style.setProperty('--barh', `${$('powerBar').clientHeight}px`);
+    // gradient: xanh ở đáy -> đỏ ở đỉnh; thanh kéo xuống nên đảo: dùng fill từ trên với gradient theo chiều đảo
+    $('powerKnob').style.top = `${Math.max(0, pct)}%`;
+    $('powerVal').textContent = `${pct}%`;
+  }
+
+  bindHud() {
+    for (const b of document.querySelectorAll('.cam[data-cam]')) b.onclick = () => this.emit('cam', b.dataset.cam);
+    $('btnAction').onclick = () => this.emit('toggleAction');
+    $('btnAimAssist').onclick = () => this.emit('toggleAim');
+    $('btnBridge').onclick = () => this.emit('toggleBridge');
+    $('elev').oninput = (e) => this.emit('elev', +e.target.value);
+    $('btnUndo').onclick = () => this.emit('undo');
+    $('btnReset').onclick = () => this.emit('resetDrill');
+    $('btnMove').onclick = () => this.emit('toggleMove');
+    $('btnPrevDrill').onclick = () => this.emit('drillStep', -1);
+    $('btnNextDrill').onclick = () => this.emit('drillStep', 1);
+    $('drillSelect').onchange = (e) => this.emit('drillPick', e.target.value);
+    $('btnCollapse').onclick = () => {
+      const c = $('trainBody').classList.toggle('hidden'); $('btnCollapse').textContent = c ? '▸' : '▾';
+    };
+  }
+  buildDrillSelect() {
+    const sel = $('drillSelect'); let lvl = 0, grp = null;
+    for (const d of DRILLS) {
+      if (d.level !== lvl) { lvl = d.level; grp = document.createElement('optgroup'); grp.label = LEVEL_NAMES[lvl]; sel.appendChild(grp); }
+      const o = document.createElement('option'); o.value = d.id; o.textContent = `${d.free ? '' : d.id + ' · '}${d.title}`; grp.appendChild(o);
+    }
+  }
+  setElev(e) { $('elev').value = e; $('elevVal').textContent = `${Math.round(e)}°`; $('elevLabel').textContent = elevLabel(e); }
+  setCamActive(mode) { document.querySelectorAll('.cam[data-cam]').forEach((b) => b.classList.toggle('active', b.dataset.cam === mode)); }
+  setToggle(id, on, label) { const b = $(id); b.classList.toggle('active', on); if (label) b.textContent = `${label}: ${on ? 'Bật' : 'Tắt'}`; }
+
+  banner(msg, kind = '', ms = 3500) {
+    const b = $('banner'); b.textContent = msg; b.className = `banner ${kind}`;
+    clearTimeout(this.bannerTimer);
+    if (ms) this.bannerTimer = setTimeout(() => b.classList.add('hidden'), ms);
+  }
+  hideBanner() { $('banner').classList.add('hidden'); }
+
+  setMode(mode) {
+    $('trainPanel').classList.toggle('hidden', mode !== 'training');
+    $('players').classList.toggle('hidden', mode !== 'match');
+  }
+
+  setDrill(d, status) {
+    $('drillSelect').value = d.id;
+    $('trainLevel').textContent = LEVEL_NAMES[d.level];
+    $('drillTitle').textContent = d.title; $('drillGoal').textContent = `Mục tiêu: ${d.goal}`; $('drillTip').textContent = `Gợi ý: ${d.tip}`;
+    this.setDrillStatus(status || '');
+  }
+  setDrillStatus(msg, ok) {
+    const s = $('drillStatus'); s.textContent = msg; s.className = `status ${ok === true ? 'ok' : ok === false ? 'bad' : ''}`;
+    if (ok === true) s.textContent = `✔ ${msg}`;
+  }
+  setMoveTool(on) { $('btnMove').classList.toggle('on', on); }
+  setTray(balls, onPick) {
+    const t = $('tray'); t.innerHTML = '';
+    const out = balls.filter((b) => b.state === 'pocketed');
+    $('trayBox').classList.toggle('hidden', !out.length);
+    for (const b of out) {
+      const c = document.createElement('div'); c.className = `chip ${b.id > 8 ? 'stripe' : ''}`;
+      c.style.backgroundColor = b.id === 0 ? '#f4f1ea' : colorOf(b.id); if (b.id === 0) c.style.color = '#222';
+      c.textContent = b.id === 0 ? '●' : b.id; c.onclick = () => onPick(b.id); t.appendChild(c);
+    }
+  }
+
+  // Bảng người chơi
+  setPlayers(names, st, balls, current) {
+    for (let p = 0; p < 2; p++) {
+      const el = $(`p${p}`);
+      el.classList.toggle('turn', current === p);
+      el.querySelector('.pname').textContent = `${p === 0 ? '👤' : names.ai ? '🤖' : '👤'} ${names[p]}`;
+      const g = st.groups[p];
+      el.querySelector('.pgroup').textContent = g ? GROUP_NAME[g] : 'Bàn mở – chưa chọn nhóm';
+      const dots = el.querySelector('.pballs'); dots.innerHTML = '';
+      if (g) {
+        const ids = g === 'solid' ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
+        for (const id of ids) {
+          const d = document.createElement('div'); d.className = `pdot ${g}`; d.style.background = colorOf(id);
+          if (balls[id].state !== 'play') d.classList.add('out'); dots.appendChild(d);
+        }
+        const e8 = document.createElement('div'); e8.className = 'pdot'; e8.style.background = '#111'; e8.style.marginLeft = '4px';
+        if (balls[8].state !== 'play') e8.classList.add('out'); dots.appendChild(e8);
+      }
+    }
+  }
+
+  showResult(title, reason, stats) {
+    $('resultTitle').textContent = title; $('resultReason').textContent = reason;
+    $('resultStats').innerHTML = stats.map((s) => `<div class="stat"><b>${s.value}</b><span class="muted">${s.label}</span></div>`).join('');
+    this.show('result');
+  }
+}
