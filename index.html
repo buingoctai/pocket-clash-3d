@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Clash 3D — Bida Lỗ 3D</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<!-- Sảnh chờ -->
+<section id="lobby" class="overlay">
+  <div class="lobby-box">
+    <div class="brand">POCKET CLASH <span>3D</span></div>
+    <p class="tag">Bida lỗ 3D — 8 Bi quốc tế</p>
+    <div class="cards">
+      <button class="card" id="btnTraining">
+        <div class="card-ico">🎯</div>
+        <h2>Phòng Luyện Tập</h2>
+        <p>3 cấp độ bài học: Cơ bản, Cule &amp; Trô bi, Áp-phê &amp; Giải bi che. Có hoàn tác và đặt lại bi.</p>
+      </button>
+      <button class="card" id="btnMatch">
+        <div class="card-ico">🏆</div>
+        <h2>Phòng Thi Đấu</h2>
+        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó) hoặc 2 người chơi chung máy.</p>
+      </button>
+    </div>
+    <div class="lobby-actions">
+      <button class="btn ghost" id="btnHelpLobby">❓ Hướng dẫn điều khiển</button>
+      <button class="btn ghost" id="btnSoundLobby">🔊 Âm thanh: Bật</button>
+    </div>
+  </div>
+</section>
+
+<!-- Chọn chế độ thi đấu -->
+<section id="matchSetup" class="overlay hidden">
+  <div class="modal">
+    <h2>Phòng Thi Đấu</h2>
+    <div class="group-title">Chế độ chơi</div>
+    <div class="seg" id="segMode">
+      <button class="seg-btn active" data-mode="ai">🤖 Đấu với AI</button>
+      <button class="seg-btn" data-mode="pvp">👥 2 Người chơi</button>
+    </div>
+    <div id="aiLevelBox">
+      <div class="group-title">Độ khó của AI</div>
+      <div class="seg" id="segLevel">
+        <button class="seg-btn" data-level="easy">Dễ</button>
+        <button class="seg-btn active" data-level="medium">Trung bình</button>
+        <button class="seg-btn" data-level="hard">Khó</button>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnSetupBack">Quay lại</button>
+      <button class="btn primary" id="btnSetupStart">Vào bàn</button>
+    </div>
+  </div>
+</section>
+
+<!-- Hướng dẫn -->
+<section id="help" class="overlay hidden">
+  <div class="modal wide">
+    <h2>Hướng dẫn điều khiển</h2>
+    <div class="help-grid">
+      <div><h3>Ngắm &amp; đánh</h3>
+        <ul>
+          <li><kbd>Kéo chuột trái</kbd> ngang hoặc <kbd>A</kbd>/<kbd>D</kbd>, <kbd>←</kbd>/<kbd>→</kbd>: xoay hướng ngắm (giữ <kbd>Shift</kbd> để xoay siêu mịn)</li>
+          <li><kbd>Thanh Lực</kbd> bên phải: kéo xuống để lên lực, thả để đánh; kéo về 0% hoặc <kbd>Esc</kbd> để hủy</li>
+          <li>Giữ <kbd>Space</kbd> để tăng lực, thả để đánh</li>
+          <li><kbd>W</kbd>/<kbd>S</kbd>: nâng / hạ đuôi cơ (0°–65°)</li>
+          <li><kbd>R</kbd>: đưa điểm chạm về tâm bi</li>
+        </ul></div>
+      <div><h3>Kỹ thuật</h3>
+        <ul>
+          <li><b>Cule</b>: chạm phía trên tâm bi cái → bi cái lăn tiến sau va chạm</li>
+          <li><b>Trô bi</b>: chạm phía dưới → bi cái giật lùi</li>
+          <li><b>Áp-phê trái/phải</b>: chạm lệch trái/phải → đổi góc phản xạ khi chạm băng</li>
+          <li><b>Massé</b>: nâng cơ 20°–65° + áp-phê → bi cong</li>
+          <li><b>Nhảy bi</b>: nâng cơ ≥ 35° + lực mạnh để bay qua bi cản</li>
+        </ul></div>
+      <div><h3>Camera</h3>
+        <ul>
+          <li><kbd>C</kbd> hoặc <kbd>1</kbd>–<kbd>4</kbd>: POV / Trên cao / Tự do / Action</li>
+          <li><kbd>Chuột phải kéo</kbd> + <kbd>lăn chuột</kbd>: xoay &amp; thu phóng (Tự do)</li>
+          <li>Nút 🎬: bật/tắt Action Cam tự động quay cận cảnh khi bi sắp vào lỗ</li>
+        </ul></div>
+      <div><h3>Khác</h3>
+        <ul>
+          <li><kbd>Ctrl</kbd>+<kbd>Z</kbd>: Hoàn tác cú đánh (Phòng Luyện Tập)</li>
+          <li>Khi được <b>đặt bi trong tay</b>: di chuột để chọn vị trí (vòng xanh = hợp lệ, đỏ = không), bấm để xác nhận</li>
+        </ul></div>
+    </div>
+    <div class="modal-actions"><button class="btn primary" id="btnHelpClose">Đã hiểu</button></div>
+  </div>
+</section>
+
+<!-- Kết quả -->
+<section id="result" class="overlay hidden">
+  <div class="modal">
+    <h2 id="resultTitle">Kết quả</h2>
+    <p id="resultReason" class="muted"></p>
+    <div id="resultStats" class="stats"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="btnResultLobby">Về Sảnh</button>
+      <button class="btn primary" id="btnRematch">Đấu lại</button>
+    </div>
+  </div>
+</section>
+
+<!-- HUD -->
+<div id="hud" class="hidden">
+  <div class="topbar">
+    <button class="btn glass" id="btnBack">← Sảnh</button>
+    <div class="players" id="players">
+      <div class="pcard" id="p0"><div class="pname"></div><div class="pgroup"></div><div class="pballs"></div></div>
+      <div class="vs">VS</div>
+      <div class="pcard" id="p1"><div class="pname"></div><div class="pgroup"></div><div class="pballs"></div></div>
+    </div>
+    <div class="top-right">
+      <button class="btn glass icon" id="btnSound" title="Âm thanh">🔊</button>
+      <button class="btn glass icon" id="btnHelp" title="Hướng dẫn">?</button>
+    </div>
+  </div>
+  <div id="banner" class="banner hidden"></div>
+
+  <!-- Bảng bài tập -->
+  <div id="trainPanel" class="panel train">
+    <div class="panel-head"><span id="trainLevel">Cấp 1</span><button class="mini" id="btnCollapse" title="Thu gọn">▾</button></div>
+    <div id="trainBody">
+      <select id="drillSelect" aria-label="Chọn bài tập"></select>
+      <h3 id="drillTitle"></h3>
+      <p id="drillGoal" class="goal"></p>
+      <p id="drillTip" class="tip"></p>
+      <div id="drillStatus" class="status"></div>
+      <div class="tool-row">
+        <button class="btn glass sm" id="btnPrevDrill">‹ Bài trước</button>
+        <button class="btn glass sm" id="btnNextDrill">Bài sau ›</button>
+      </div>
+      <div class="tool-row">
+        <button class="btn glass sm" id="btnUndo">↶ Hoàn tác</button>
+        <button class="btn glass sm" id="btnReset">⟲ Xếp lại</button>
+        <button class="btn glass sm" id="btnMove">✥ Đặt lại bi</button>
+      </div>
+      <div id="trayBox" class="tray hidden"><div class="tray-title">Bi đã xuống lỗ (bấm để đặt lại):</div><div id="tray"></div></div>
+    </div>
+  </div>
+
+  <!-- Thanh lực -->
+  <div class="powerwrap">
+    <div class="power-label">Lực</div>
+    <div id="powerBar" class="powerbar" role="slider" aria-label="Lực đánh">
+      <div id="powerFill" class="power-fill"></div>
+      <div id="powerKnob" class="power-knob"></div>
+    </div>
+    <div id="powerVal" class="mono power-val">0%</div>
+  </div>
+
+  <!-- Điểm chạm bi cái -->
+  <div class="hitpanel panel">
+    <div class="hit-head">Điểm chạm <button class="mini" id="btnHitReset" title="Về tâm (R)">Tâm</button></div>
+    <div id="hitBall" class="hitball"><div id="hitDot" class="hitdot"></div><div class="cross"></div></div>
+    <div id="hitLabel" class="hit-label">Tâm bi</div>
+  </div>
+
+  <div class="bottom-center">
+    <div class="camrow" id="camRow">
+      <button class="btn glass cam active" data-cam="pov">1 · POV</button>
+      <button class="btn glass cam" data-cam="top">2 · Trên cao</button>
+      <button class="btn glass cam" data-cam="orbit">3 · Tự do</button>
+      <button class="btn glass cam" data-cam="action">4 · Action</button>
+      <button class="btn glass cam toggle active" id="btnAction" title="Bật/tắt Action Cam tự động">🎬</button>
+    </div>
+    <div class="camrow">
+      <button class="btn glass sm toggle active" id="btnAimAssist">Đường ngắm: Bật</button>
+      <button class="btn glass sm toggle active" id="btnBridge">Cầu tay: Bật</button>
+    </div>
+  </div>
+
+  <div class="elevpanel panel">
+    <div class="hit-head">Nâng cơ: <span id="elevVal" class="mono">0°</span></div>
+    <input id="elev" type="range" min="0" max="65" step="1" value="0" aria-label="Độ nâng đuôi cơ">
+    <div id="elevLabel" class="hit-label">Cơ thẳng</div>
+  </div>
+</div>
+
+<noscript>Cần bật JavaScript để chơi.</noscript>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
