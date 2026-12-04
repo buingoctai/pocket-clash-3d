@@ -2,7 +2,13 @@
 
 Trò chơi bida lỗ 3D chạy trực tiếp trên trình duyệt (Three.js + ES Modules, không cần build).
 
-## Chạy
+## Chơi trực tiếp trên GitHub Pages
+
+🎱 **[Chơi ngay tại https://buingoctai.github.io/pocket-clash-3d/](https://buingoctai.github.io/pocket-clash-3d/)**
+
+Truy cập trực tiếp trên trình duyệt (không cần cài đặt hay đăng nhập).
+
+## Chạy cục bộ
 ```bash
 python3 -m http.server 8000   # hoặc: npx serve .
 # mở http://localhost:8000
