@@ -14,6 +14,7 @@ import {
   isValidRoomCode,
   normalizeRoomCode,
   formatRoomCode,
+  normalizeRoomRules,
   serializeBalls,
   deserializeBalls,
   serializeState,
@@ -36,6 +37,7 @@ const G = {
   st: null, opts: { mode: 'ai', level: 'medium' },
   online: null,
   drillIdx: 0, drillDone: false, undo: [],
+  aimAssistPref: true,
   showAssist: true, showBridge: true, moveTool: false, grabbed: null,
   strike: null, shotPower: 0, cineDone: false, ballsBefore: null, lastShot: null,
   aiPlan: null, aiTimer: 0, pointer: null, acc: 0, charging: false, powerDrag: false, lastAimDir: { x: 1, z: 0 },
@@ -58,7 +60,6 @@ newWorld();
 const humanTurn = () => {
   if (G.mode === 'training') return true;
   if (G.mode !== 'match' || !G.st) return false;
-  if (G.opts.mode === 'pvp') return true;
   if (G.opts.mode === 'online') {
     return Boolean(G.st && G.online && G.st.current === G.online.role && G.online.connected && G.online.opponentOnline);
   }
@@ -66,9 +67,20 @@ const humanTurn = () => {
 };
 G.humanTurn = humanTurn;
 
+function isAimAssistAllowed() {
+  return !(G.mode === 'match' && G.opts.mode === 'online' && G.online?.rules?.allowAimAssist === false);
+}
+
+function syncAimAssistUi() {
+  const allowed = isAimAssistAllowed();
+  G.showAssist = allowed ? G.aimAssistPref : false;
+  ui.setAimAssistState({ allowed, on: G.showAssist });
+}
+
 const aimDir = () => ({ x: Math.cos(G.aim.angle), z: Math.sin(G.aim.angle) });
 const cue = () => G.balls[0];
 const overlayOpen = () => !!document.querySelector('.overlay:not(.hidden):not(#lobby)') || (G.mode === 'lobby');
+const isTextInput = (el) => Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
 
 function syncLock() {
   if (G.mode === 'training') { ui.setControlsLocked(false); return; }
@@ -179,8 +191,10 @@ function toLobby(leaveOnline = true, clearUrl = true) {
   G.online = null;
   G.mode = 'lobby'; G.phase = 'lobby'; G.balls = rackBalls(); newWorld(); G.st = null;
   rig.lobby = true; rig.clearCine(); sc.hideCue(); sc.hideAim(); sc.setZone(null); sc.placeRing.visible = false;
+  ui.resetOnlineChat(); ui.setOnlineChatVisible(false);
   ui.hide('hud'); ui.hide('result'); ui.hide('matchSetup'); ui.show('lobby'); ui.hideBanner();
   ui.setOnlineBadge({ visible: false }); ui.setControlsLocked(false); ui.resetOnlineSetup();
+  syncAimAssistUi();
   if (clearUrl) clearRoomUrlParam();
 }
 
@@ -189,11 +203,16 @@ function enterGame(mode) {
   rig.setMode('pov'); ui.setCamActive('pov');
   setHit(0, 0); setElev(0); resetAim(); G.moveTool = false; ui.setMoveTool(false); G.undo = [];
   rig.clearCine();
+  ui.setOnlineChatVisible(mode === 'match' && G.opts.mode === 'online');
   updateOnlineHud();
+  syncAimAssistUi();
   syncLock();
 }
 
 function startTraining(idx = 0) {
+  G.opts = { mode: 'ai', level: 'medium' };
+  G.online = null;
+  ui.resetOnlineChat();
   enterGame('training');
   G.balls = emptyBalls(); newWorld();
   loadDrill(idx);
@@ -216,7 +235,10 @@ function loadDrill(idx) {
 }
 
 function startMatch(opts) {
-  G.opts = opts; enterGame('match');
+  G.opts = { mode: 'ai', level: opts?.level || 'medium' };
+  G.online = null;
+  ui.resetOnlineChat();
+  enterGame('match');
   G.balls = rackBalls(); newWorld(); G.st = newMatchState(); sc.setZone(null);
   G.balls[0].state = 'play'; putBall(0, HEAD_X - 0.3, 0);
   G.aim.angle = 0;
@@ -232,8 +254,10 @@ function names() {
     n.ai = false;
     return n;
   }
-  const n = ['Người chơi 1', G.opts.mode === 'ai' ? `AI (${{ easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' }[G.opts.level]})` : 'Người chơi 2'];
-  n.ai = G.opts.mode === 'ai'; return n;
+  const lvl = { easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' }[G.opts.level] || 'Trung bình';
+  const n = ['Người chơi 1', `AI (${lvl})`];
+  n.ai = true;
+  return n;
 }
 function updatePlayers() { if (G.st) ui.setPlayers(names(), G.st, G.balls, G.st.current); }
 
@@ -241,7 +265,7 @@ function updatePlayers() { if (G.st) ui.setPlayers(names(), G.st, G.balls, G.st.
 function beginTurn(first = false, prefix = '', kind = 'good') {
   const st = G.st; updatePlayers(); resetAim();
   const who = names()[st.current];
-  const isAI = G.opts.mode === 'ai' && st.current === 1;
+  const isAI = G.opts.mode !== 'online' && st.current === 1;
   const isOnline = G.opts.mode === 'online';
   const isMyTurn = !isOnline || (G.online && st.current === G.online.role);
   const pre = prefix ? `${prefix} · ` : '';
@@ -473,6 +497,7 @@ function showMatchResult() {
 // ----------------------------------------------------------------- luồng Online (Host/Guest)
 function hostStartOnlineMatch(isRematch = false) {
   const starter = isRematch ? 1 - (G.online?.starter ?? 0) : 0;
+  const rules = normalizeRoomRules(G.online?.rules ?? net.meta?.rules);
   G.opts = { mode: 'online' };
   G.online = {
     room: net.room,
@@ -480,6 +505,7 @@ function hostStartOnlineMatch(isRematch = false) {
     clientId: net.clientId,
     connected: net.connected,
     opponentOnline: true,
+    rules,
     rematchAsked: false,
     opponentRematch: false,
     shotSeq: 0,
@@ -489,28 +515,32 @@ function hostStartOnlineMatch(isRematch = false) {
     resultArrivedAt: 0,
     starter,
   };
+  if (!isRematch) ui.resetOnlineChat();
   ui.hide('matchSetup'); ui.hide('result'); ui.resetOnlineSetup();
   enterGame('match');
   G.balls = rackBalls(); newWorld(); G.st = newMatchState(); G.st.current = starter; sc.setZone(null);
   G.balls[0].state = 'play'; putBall(0, HEAD_X - 0.3, 0); G.aim.angle = 0;
-  net.sendMatchStart({ balls: serializeBalls(G.balls), st: serializeState(G.st), starter });
+  net.sendMatchStart({ balls: serializeBalls(G.balls), st: serializeState(G.st), starter, rules });
   updateOnlineHud();
   updatePlayers();
-  beginTurn(true);
+  beginTurn(true, !isRematch && !rules.allowAimAssist ? 'Luật phòng: Đường ngắm Tắt (Cấm)' : '', 'good');
 }
 
 function applyMatchStart(msg) {
   ui.hide('matchSetup'); ui.hide('result'); ui.resetOnlineSetup();
   G.opts = { mode: 'online' };
+  const rules = normalizeRoomRules(msg.rules ?? G.online?.rules ?? net.meta?.rules);
   if (!G.online) {
     G.online = {
       room: net.room, role: 1, clientId: net.clientId,
       connected: net.connected, opponentOnline: true,
+      rules,
       rematchAsked: false, opponentRematch: false,
       shotSeq: 0, activeSeq: 0, pendingShotResult: null,
       waitingShotResult: false, resultArrivedAt: 0, starter: msg.starter ?? 0,
     };
   } else {
+    G.online.rules = rules;
     G.online.rematchAsked = false; G.online.opponentRematch = false;
     G.online.shotSeq = 0; G.online.activeSeq = 0;
     G.online.pendingShotResult = null; G.online.waitingShotResult = false;
@@ -524,21 +554,23 @@ function applyMatchStart(msg) {
   sc.setZone(null); G.aim.angle = 0;
   updateOnlineHud();
   updatePlayers();
-  beginTurn(true);
+  beginTurn(true, !rules.allowAimAssist ? 'Luật phòng: Đường ngắm Tắt (Cấm)' : '', 'good');
 }
 
-async function createOnlineRoom() {
-  ui.setOnlineCreateState({ busy: true });
+async function createOnlineRoom(opts = {}) {
+  const allowAimAssist = opts?.allowAimAssist !== false;
+  ui.setOnlineCreateState({ busy: true, allowAimAssist });
   ui.setOnlineJoinState({ busy: false, msg: '', kind: '' });
   try {
-    const res = await net.createRoom();
+    const res = await net.createRoom({ rules: { allowAimAssist } });
     ui.setOnlineCreateState({
       busy: false,
       room: res.room,
+      allowAimAssist: res.rules.allowAimAssist,
       statusText: 'Đang chờ người chơi 2… (1/2) · Tự hủy sau 3h không hoạt động',
     });
   } catch (err) {
-    ui.setOnlineCreateState({ busy: false, room: null });
+    ui.setOnlineCreateState({ busy: false, room: null, allowAimAssist });
     ui.setOnlineJoinState({ busy: false, msg: err?.message || 'Không thể tạo phòng', kind: 'err' });
   }
 }
@@ -552,6 +584,7 @@ async function joinOnlineRoom(rawCode) {
   ui.setOnlineJoinState({ busy: true, msg: 'Đang kết nối vào phòng…', kind: '' });
   try {
     const res = await net.joinRoom(clean);
+    const rules = normalizeRoomRules(res.rules);
     G.opts = { mode: 'online' };
     G.online = {
       room: res.room,
@@ -559,6 +592,7 @@ async function joinOnlineRoom(rawCode) {
       clientId: res.clientId,
       connected: true,
       opponentOnline: true,
+      rules,
       rematchAsked: false,
       opponentRematch: false,
       shotSeq: 0,
@@ -568,7 +602,9 @@ async function joinOnlineRoom(rawCode) {
       resultArrivedAt: 0,
       starter: 0,
     };
+    if (!res.reconnect) ui.resetOnlineChat();
     ui.hide('matchSetup'); ui.resetOnlineSetup();
+    const ruleLabel = rules.allowAimAssist ? 'Đường ngắm Bật' : 'Đường ngắm Tắt (Cấm)';
     if (res.reconnect && res.balls && res.st) {
       enterGame('match');
       G.balls = deserializeBalls(res.balls) || rackBalls();
@@ -578,7 +614,7 @@ async function joinOnlineRoom(rawCode) {
       updateOnlineHud();
       updatePlayers();
       if (G.st.winner !== null) { G.phase = 'over'; syncLock(); showMatchResult(); }
-      else beginTurn(true, 'Đã kết nối lại bàn đấu', 'good');
+      else beginTurn(true, `Đã kết nối lại bàn đấu (${ruleLabel})`, 'good');
     } else {
       enterGame('match');
       G.balls = rackBalls(); newWorld(); G.st = newMatchState(); G.phase = 'reconciling';
@@ -586,7 +622,7 @@ async function joinOnlineRoom(rawCode) {
       updateOnlineHud();
       updatePlayers();
       syncLock();
-      ui.banner(`Đã vào phòng ${formatRoomCode(res.room)}! Đang đồng bộ bàn đấu…`, 'good', 0);
+      ui.banner(`Đã vào phòng ${formatRoomCode(res.room)} (${ruleLabel})! Đang đồng bộ bàn đấu…`, 'good', 0);
     }
   } catch (err) {
     ui.setOnlineJoinState({ busy: false, msg: err?.message || 'Không thể vào phòng', kind: 'err' });
@@ -656,6 +692,16 @@ net.on('message', (msg) => {
   }
   if (G.mode !== 'match' || G.opts.mode !== 'online' || !G.online) return;
 
+  if (msg.type === 'chat') {
+    const clean = String(msg.text ?? '').trim().slice(0, 200).trim();
+    if (clean) ui.appendChatMessage({ self: false, text: clean });
+    return;
+  }
+  if (msg.type === 'emoji') {
+    const clean = String(msg.emoji ?? '').trim();
+    if (clean && clean.length <= 8) ui.showEmojiToast(1 - G.online.role, clean);
+    return;
+  }
   if (msg.type === 'aim') {
     if (humanTurn() || (G.phase !== 'aim' && G.phase !== 'placing')) return;
     G.aim.angle = msg.angle;
@@ -757,6 +803,13 @@ function tryPlace() {
 
 const keys = new Set();
 window.addEventListener('keydown', (e) => {
+  if (isTextInput(e.target) || isTextInput(document.activeElement)) {
+    if (e.key === 'Escape') {
+      const active = isTextInput(document.activeElement) ? document.activeElement : e.target;
+      if (active?.id === 'chatInput') active.blur();
+    }
+    return;
+  }
   sound.init();
   if (overlayOpen()) return;
   if (e.target && (e.target.tagName === 'SELECT')) { if (e.key.length === 1 || e.key === ' ') e.target.blur(); }
@@ -771,6 +824,7 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
   const k = e.key.toLowerCase(); keys.delete(k);
+  if (isTextInput(e.target) || isTextInput(document.activeElement)) return;
   if (k === ' ' && G.charging) { G.charging = false; if (G.phase === 'aim' && humanTurn() && G.aim.power >= 0.01) fire(); else resetAim(); }
 });
 window.addEventListener('blur', () => keys.clear());
@@ -806,10 +860,25 @@ ui.on('rematch', () => {
   }
 });
 ui.on('toLobby', () => toLobby(true));
-ui.on('createRoom', () => { sound.init(); createOnlineRoom(); });
+ui.on('createRoom', (opts) => { sound.init(); createOnlineRoom(opts); });
 ui.on('cancelRoom', async () => { await net.leaveRoom(); ui.resetOnlineSetup(); clearRoomUrlParam(); });
 ui.on('setupBack', async () => { if (net.room) { await net.leaveRoom(); ui.resetOnlineSetup(); } clearRoomUrlParam(); });
 ui.on('joinRoom', (code) => { sound.init(); joinOnlineRoom(code); });
+ui.on('chatFocus', () => keys.clear());
+ui.on('sendChat', (text) => {
+  if (G.mode !== 'match' || G.opts.mode !== 'online' || !G.online) return;
+  const clean = String(text ?? '').trim().slice(0, 200).trim();
+  if (!clean) return;
+  ui.appendChatMessage({ self: true, text: clean });
+  net.sendChat(clean).catch(() => {});
+});
+ui.on('sendEmoji', (emoji) => {
+  if (G.mode !== 'match' || G.opts.mode !== 'online' || !G.online) return;
+  const clean = String(emoji ?? '').trim();
+  if (!clean || clean.length > 8) return;
+  ui.showEmojiToast(G.online.role, clean);
+  net.sendEmoji(clean).catch(() => {});
+});
 
 ui.on('toggleSound', () => { sound.init(); sound.setMuted(!sound.muted); ui.setSound(!sound.muted); });
 ui.on('hit', (a, b) => {
@@ -824,7 +893,14 @@ ui.on('elev', (e) => {
 });
 ui.on('cam', (m) => rig.setMode(m));
 ui.on('toggleAction', () => { rig.actionEnabled = !rig.actionEnabled; ui.setToggle('btnAction', rig.actionEnabled); });
-ui.on('toggleAim', () => { G.showAssist = !G.showAssist; ui.setToggle('btnAimAssist', G.showAssist, 'Đường ngắm'); });
+ui.on('toggleAim', () => {
+  if (!isAimAssistAllowed()) {
+    syncAimAssistUi();
+    return;
+  }
+  G.aimAssistPref = !G.aimAssistPref;
+  syncAimAssistUi();
+});
 ui.on('toggleBridge', () => { G.showBridge = !G.showBridge; ui.setToggle('btnBridge', G.showBridge, 'Cầu tay'); });
 ui.on('undo', undoShot);
 ui.on('resetDrill', () => { if (G.phase === 'moving' || G.phase === 'striking') return; const u = G.undo; G.undo = []; loadDrill(G.drillIdx); G.undo = u.length ? u : []; });
@@ -919,7 +995,7 @@ function render(dt) {
     let pull = 0.012 + G.aim.power * 0.28;
     if (G.phase === 'striking') pull = G.strike.pull * (1 - Math.min(1, G.strike.t / 0.09) ** 2);
     sc.poseCue({ x: c.x, y: c.y, z: c.z }, G.aim.angle, G.aim.elev, G.aim.a, G.aim.b, pull, G.showBridge);
-    if (G.showAssist && G.phase !== 'striking' && !(G.phase === 'ai' && G.aiStage === 'think')) sc.showAim(computeAim(G.balls, G.aim.angle), G.mode === 'training');
+    if (isAimAssistAllowed() && G.showAssist && G.phase !== 'striking' && !(G.phase === 'ai' && G.aiStage === 'think')) sc.showAim(computeAim(G.balls, G.aim.angle), G.mode === 'training');
     else sc.hideAim();
   } else { sc.hideCue(); if (G.phase !== 'moving') sc.hideAim(); }
   // vòng đặt bi

@@ -1,4 +1,4 @@
-// Quản lý giao diện: Sảnh chờ, HUD, widget điểm chạm, thanh lực, banner, bảng bài tập, phòng Online.
+// Quản lý giao diện: Sảnh chờ, HUD, widget điểm chạm, thanh lực, banner, bảng bài tập, phòng Online, Chat & Emoji.
 import { HIT_LIMIT, colorOf, GROUP_NAME } from './constants.js';
 import { DRILLS, LEVEL_NAMES } from './training.js';
 import { formatRoomCode, normalizeRoomCode } from './net.js';
@@ -24,11 +24,14 @@ export class UI {
     this.bannerTimer = 0;
     this.inputLocked = false;
     this.onlineRoom = null;
+    this.chatOpen = false;
+    this.chatUnread = 0;
     this.el = (id) => $(id);
     this.bindModals();
     this.bindHit();
     this.bindPower();
     this.bindHud();
+    this.bindChat();
     this.buildDrillSelect();
   }
   on(name, fn) { this.cb[name] = fn; }
@@ -38,11 +41,12 @@ export class UI {
   hide(id) { $(id).classList.add('hidden'); }
 
   setMatchMode(mode) {
-    this.matchOpts.mode = mode;
-    document.querySelectorAll('#segMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
-    $('aiLevelBox').classList.toggle('hidden', mode !== 'ai');
-    $('onlineBox').classList.toggle('hidden', mode !== 'online');
-    $('btnSetupStart').classList.toggle('hidden', mode === 'online');
+    const m = mode === 'online' ? 'online' : 'ai';
+    this.matchOpts.mode = m;
+    document.querySelectorAll('#segMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.mode === m));
+    $('aiLevelBox').classList.toggle('hidden', m !== 'ai');
+    $('onlineBox').classList.toggle('hidden', m !== 'online');
+    $('btnSetupStart').classList.toggle('hidden', m === 'online');
   }
 
   openOnlineSetup(prefillCode = '') {
@@ -54,12 +58,29 @@ export class UI {
     }
   }
 
-  setOnlineCreateState({ busy = false, room = null, statusText = '' } = {}) {
+  updateRuleHint() {
+    const chk = $('chkAllowAimAssist');
+    const hint = $('ruleAimHint');
+    if (!chk || !hint) return;
+    const on = chk.checked;
+    hint.textContent = on ? 'Bật' : 'Tắt (Cấm)';
+    hint.classList.toggle('off', !on);
+  }
+
+  setOnlineCreateState({ busy = false, room = null, statusText = '', allowAimAssist = true } = {}) {
     const createBtn = $('btnCreateRoom');
     const box = $('onlineCreated');
+    const chk = $('chkAllowAimAssist');
     createBtn.disabled = busy;
     createBtn.classList.toggle('hidden', Boolean(room));
     box.classList.toggle('hidden', !room);
+    if (chk) chk.disabled = busy || Boolean(room);
+    const ruleEl = $('onlineRoomRule');
+    if (ruleEl) {
+      const allowed = allowAimAssist !== false;
+      ruleEl.textContent = allowed ? 'Luật phòng: Đường ngắm Bật' : 'Luật phòng: Đường ngắm Tắt (Cấm)';
+      ruleEl.classList.toggle('forbid', !allowed);
+    }
     if (room) {
       this.onlineRoom = room;
       $('onlineRoomCode').textContent = formatRoomCode(room);
@@ -78,7 +99,12 @@ export class UI {
   }
 
   resetOnlineSetup() {
-    this.setOnlineCreateState({ busy: false, room: null });
+    const chk = $('chkAllowAimAssist');
+    this.setOnlineCreateState({
+      busy: false,
+      room: null,
+      allowAimAssist: chk ? chk.checked : true,
+    });
     this.setOnlineJoinState({ busy: false, msg: '', kind: '' });
   }
 
@@ -113,7 +139,7 @@ export class UI {
     $('btnTraining').onclick = () => this.emit('startTraining');
     $('btnMatch').onclick = () => { this.hide('lobby'); this.show('matchSetup'); this.emit('ui'); };
     $('btnSetupBack').onclick = () => { this.hide('matchSetup'); this.show('lobby'); this.emit('setupBack'); };
-    this.matchOpts = { mode: 'ai', level: 'medium' };
+    this.matchOpts = { mode: 'ai', level: 'medium', allowAimAssist: true };
     for (const b of document.querySelectorAll('#segMode .seg-btn')) b.onclick = () => {
       this.setMatchMode(b.dataset.mode);
     };
@@ -121,10 +147,24 @@ export class UI {
       document.querySelectorAll('#segLevel .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
       this.matchOpts.level = b.dataset.level;
     };
-    $('btnSetupStart').onclick = () => { this.hide('matchSetup'); this.emit('startMatch', { ...this.matchOpts }); };
+    $('btnSetupStart').onclick = () => {
+      this.hide('matchSetup');
+      this.emit('startMatch', { mode: 'ai', level: this.matchOpts.level });
+    };
+
+    const chkAim = $('chkAllowAimAssist');
+    if (chkAim) {
+      chkAim.onchange = () => {
+        this.matchOpts.allowAimAssist = chkAim.checked;
+        this.updateRuleHint();
+      };
+      this.updateRuleHint();
+    }
 
     // Online phòng
-    $('btnCreateRoom').onclick = () => this.emit('createRoom');
+    $('btnCreateRoom').onclick = () => this.emit('createRoom', {
+      allowAimAssist: chkAim ? chkAim.checked : true,
+    });
     $('btnCancelRoom').onclick = () => this.emit('cancelRoom');
     $('btnCopyCode').onclick = () => {
       if (this.onlineRoom) this.copyText(this.onlineRoom, $('btnCopyCode'));
@@ -166,6 +206,19 @@ export class UI {
     $('elev').disabled = this.inputLocked;
   }
 
+  setAimAssistState({ allowed = true, on = true } = {}) {
+    const b = $('btnAimAssist');
+    if (!b) return;
+    if (!allowed) {
+      b.disabled = true;
+      b.classList.remove('active');
+      b.textContent = 'Đường ngắm: Tắt (Luật phòng)';
+    } else {
+      b.disabled = false;
+      this.setToggle('btnAimAssist', Boolean(on), 'Đường ngắm');
+    }
+  }
+
   setOnlineBadge({ visible = false, room = '', count = 1, connected = true, opponentOnline = false } = {}) {
     const badge = $('onlineBadge');
     badge.classList.toggle('hidden', !visible);
@@ -173,6 +226,100 @@ export class UI {
     this.onlineRoom = room;
     $('onlineBadgeText').textContent = `🌐 Phòng ${formatRoomCode(room)} · ${count}/2`;
     $('onlineDot').className = `status-dot ${!connected ? 'err' : opponentOnline ? 'ok' : 'warn'}`;
+  }
+
+  // ---- Chat & Emoji trong phòng Online ----
+  bindChat() {
+    for (const btn of document.querySelectorAll('.emoji-btn[data-emoji]')) {
+      btn.onclick = () => this.emit('sendEmoji', btn.dataset.emoji);
+    }
+    $('btnChatToggle').onclick = () => this.setChatOpen(!this.chatOpen);
+    $('btnChatClose').onclick = () => this.setChatOpen(false);
+    $('chatForm').onsubmit = (e) => {
+      e.preventDefault();
+      const inp = $('chatInput');
+      const text = inp.value.trim().slice(0, 200).trim();
+      if (!text) return;
+      inp.value = '';
+      this.emit('sendChat', text);
+    };
+    $('chatInput').addEventListener('focus', () => this.emit('chatFocus'));
+  }
+
+  setOnlineChatVisible(visible) {
+    $('onlineChatWrap').classList.toggle('hidden', !visible);
+    if (!visible) this.setChatOpen(false);
+  }
+
+  setChatOpen(open) {
+    this.chatOpen = Boolean(open);
+    $('chatPanel').classList.toggle('hidden', !this.chatOpen);
+    $('btnChatToggle').classList.toggle('active', this.chatOpen);
+    if (this.chatOpen) {
+      this.chatUnread = 0;
+      this.updateChatUnread();
+      const msgs = $('chatMessages');
+      msgs.scrollTop = msgs.scrollHeight;
+      $('chatInput').focus();
+    }
+  }
+
+  updateChatUnread() {
+    const badge = $('chatUnread');
+    badge.classList.toggle('hidden', this.chatUnread <= 0);
+    badge.textContent = this.chatUnread > 9 ? '9+' : String(this.chatUnread);
+  }
+
+  appendChatMessage({ self = false, text = '' } = {}) {
+    const clean = String(text ?? '').trim().slice(0, 200).trim();
+    if (!clean) return;
+    const box = $('chatMessages');
+    const empty = box.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    const row = document.createElement('div');
+    row.className = `chat-msg ${self ? 'me' : 'opp'}`;
+    const sender = document.createElement('span');
+    sender.className = 'chat-msg-sender';
+    sender.textContent = `${self ? 'Bạn' : 'Đối thủ'}:`;
+    const body = document.createElement('span');
+    body.className = 'chat-msg-text';
+    body.textContent = clean;
+    row.append(sender, body);
+    box.appendChild(row);
+    while (box.children.length > 80) box.removeChild(box.firstElementChild);
+    box.scrollTop = box.scrollHeight;
+    if (!self && !this.chatOpen) {
+      this.chatUnread += 1;
+      this.updateChatUnread();
+    }
+  }
+
+  showEmojiToast(playerIdx, emoji) {
+    const clean = String(emoji ?? '').trim();
+    if (!clean || clean.length > 8) return;
+    const card = $(`p${playerIdx === 1 ? 1 : 0}`);
+    if (!card) return;
+    const prev = card.querySelector('.emoji-toast');
+    if (prev) prev.remove();
+    const toast = document.createElement('div');
+    toast.className = 'emoji-toast';
+    toast.textContent = clean;
+    card.appendChild(toast);
+    setTimeout(() => { if (toast.parentNode) toast.remove(); }, 1800);
+  }
+
+  resetOnlineChat() {
+    this.chatUnread = 0;
+    this.updateChatUnread();
+    this.setChatOpen(false);
+    const box = $('chatMessages');
+    box.innerHTML = '';
+    const empty = document.createElement('div');
+    empty.className = 'chat-empty';
+    empty.textContent = 'Chưa có tin nhắn nào.';
+    box.appendChild(empty);
+    $('chatInput').value = '';
+    document.querySelectorAll('.emoji-toast').forEach((el) => el.remove());
   }
 
   // ---- Điểm chạm bi cái ----
@@ -227,6 +374,7 @@ export class UI {
     $('btnAimAssist').onclick = () => this.emit('toggleAim');
     $('btnBridge').onclick = () => this.emit('toggleBridge');
     $('elev').oninput = (e) => { if (!this.inputLocked) this.emit('elev', +e.target.value); };
+    $('elev').addEventListener('pointerup', () => $('elev').blur());
     $('btnUndo').onclick = () => this.emit('undo');
     $('btnReset').onclick = () => this.emit('resetDrill');
     $('btnMove').onclick = () => this.emit('toggleMove');

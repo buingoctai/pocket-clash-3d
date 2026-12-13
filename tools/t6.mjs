@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   DEFAULT_BROKER,
   DEFAULT_TTL_MS,
@@ -13,6 +14,8 @@ import {
   resolveTtlMs,
   getOrCreateClientId,
   isMetaExpired,
+  normalizeRoomRules,
+  buildMetaPayload,
   serializeBalls,
   deserializeBalls,
   serializeState,
@@ -27,6 +30,7 @@ class MockBroker {
   constructor() {
     this.retained = new Map(); // topic -> { payload, properties }
     this.clients = new Set();
+    this.published = [];
   }
   matchTopic(filter, topic) {
     if (filter === topic) return true;
@@ -44,6 +48,7 @@ class MockBroker {
   }
   publish(sender, topic, payload, opts = {}) {
     const buf = typeof payload === 'string' ? payload : String(payload);
+    this.published.push({ topic, payload: buf, opts });
     if (opts.retain) {
       if (buf === '') this.retained.delete(topic);
       else this.retained.set(topic, { payload: buf, properties: opts.properties || {} });
@@ -146,6 +151,24 @@ class MockClient {
   assert.equal(resolveTtlMs(''), DEFAULT_TTL_MS);
   assert.equal(resolveTtlMs('?ttlMs=2500'), 2500);
 
+  // Room rules unit checks
+  assert.deepEqual(normalizeRoomRules(), { allowAimAssist: true });
+  assert.deepEqual(normalizeRoomRules({}), { allowAimAssist: true });
+  assert.deepEqual(normalizeRoomRules({ allowAimAssist: false }), { allowAimAssist: false });
+  const mDef = buildMetaPayload({ room: '123456', hostId: 'h1' });
+  assert.deepEqual(mDef.rules, { allowAimAssist: true });
+  const mNoAim = buildMetaPayload({ room: '123456', hostId: 'h1', rules: { allowAimAssist: false } });
+  assert.deepEqual(mNoAim.rules, { allowAimAssist: false });
+
+  // No local pvp mode left in index.html, src/ui.js, src/main.js
+  const htmlSrc = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const uiSrc = fs.readFileSync(new URL('../src/ui.js', import.meta.url), 'utf8');
+  const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.equal(/data-mode=["']pvp["']/.test(htmlSrc), false, 'index.html must not contain data-mode="pvp"');
+  assert.equal(htmlSrc.includes('2 người chung máy'), false, 'index.html must not mention 2 người chung máy');
+  assert.equal(/\bpvp\b/.test(uiSrc), false, 'src/ui.js must not reference pvp');
+  assert.equal(/\bpvp\b/.test(mainSrc), false, 'src/main.js must not reference pvp');
+
   const mem = new Map();
   const store = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };
   const id1 = getOrCreateClientId(store);
@@ -179,7 +202,7 @@ class MockClient {
   console.log('t6 unit checks: OK');
 }
 
-// ----------------------------------------------------------------- 2. Collision retry + MQTT 5 options + Max 2 Players + Reconnect + LWT + TTL + meta_req fallback
+// ----------------------------------------------------------------- 2. Collision retry + Rules + Chat/Emoji + Max 2 Players + Reconnect + LWT + TTL + meta_req fallback
 async function runMockIntegration() {
   const broker = new MockBroker();
   const mqttConnect = (u, o) => broker.connect(u, o);
@@ -200,8 +223,10 @@ async function runMockIntegration() {
     properties: { messageExpiryInterval: 10800 },
   });
 
+  // Default rules (allowAimAssist: true)
   const created = await host.createRoom();
   assert.equal(created.room, '550000');
+  assert.deepEqual(created.rules, { allowAimAssist: true });
   assert.equal(host.client.opts.protocolVersion, 5);
   assert.equal(host.client.opts.clean, true);
   assert.equal(host.client.opts.reconnectPeriod, 2000);
@@ -211,6 +236,7 @@ async function runMockIntegration() {
   const retainedMeta = broker.retained.get(roomTopics('550000').meta);
   assert.ok(retainedMeta);
   assert.equal(retainedMeta.properties.messageExpiryInterval, 10800);
+  assert.deepEqual(JSON.parse(retainedMeta.payload).rules, { allowAimAssist: true });
 
   // Guest 1 joins
   let guestJoinedCount = 0;
@@ -220,7 +246,72 @@ async function runMockIntegration() {
   assert.equal(joined1.room, '550000');
   assert.equal(joined1.role, 1);
   assert.equal(joined1.reconnect, false);
+  assert.deepEqual(joined1.rules, { allowAimAssist: true });
   assert.equal(guestJoinedCount, 1);
+
+  // Room with allowAimAssist: false propagates via meta, meta_res, join_ack, and match_start
+  const hostNoAim = new RoomNet({ mqttConnect, probeMs: 20, nowFn, clientId: 'host_no_aim', rng: () => 0.33 });
+  const createdNoAim = await hostNoAim.createRoom({ rules: { allowAimAssist: false } });
+  assert.deepEqual(createdNoAim.rules, { allowAimAssist: false });
+  const metaNoAim = JSON.parse(broker.retained.get(roomTopics(createdNoAim.room).meta).payload);
+  assert.deepEqual(metaNoAim.rules, { allowAimAssist: false });
+
+  // Test meta_res propagation too by deleting retained meta before guest joins
+  broker.retained.delete(roomTopics(createdNoAim.room).meta);
+  const guestNoAim = new RoomNet({ mqttConnect, nowFn, clientId: 'guest_no_aim', metaTimeoutMs: 600 });
+  const noAimMsgs = [];
+  guestNoAim.on('message', (m) => noAimMsgs.push(m));
+  const joinedNoAim = await guestNoAim.joinRoom(createdNoAim.room);
+  assert.deepEqual(joinedNoAim.rules, { allowAimAssist: false });
+  await hostNoAim.sendMatchStart({ balls: serializeBalls(rackBalls()), st: serializeState(newMatchState()), starter: 0 });
+  await new Promise((r) => setTimeout(r, 20));
+  const matchStartMsg = noAimMsgs.find((m) => m.type === 'match_start');
+  assert.ok(matchStartMsg);
+  assert.deepEqual(matchStartMsg.rules, { allowAimAssist: false });
+
+  // Chat & Emoji validation + QoS 1 + delivery + activity touch
+  await assert.rejects(() => hostNoAim.sendChat('   '), /trống/);
+  await assert.rejects(() => hostNoAim.sendChat(''), /trống/);
+  await assert.rejects(() => hostNoAim.sendEmoji(''), /hợp lệ/);
+  await assert.rejects(() => hostNoAim.sendEmoji('123456789'), /hợp lệ/);
+
+  const longText = `  ${'A'.repeat(250)}  `;
+  const hostMsgs = [];
+  hostNoAim.on('message', (m) => hostMsgs.push(m));
+  now += 500;
+  await hostNoAim.sendChat(longText);
+  await guestNoAim.sendChat('  Chào đối thủ!  ');
+  await hostNoAim.sendEmoji('🎱');
+  await guestNoAim.sendEmoji('👏');
+  await new Promise((r) => setTimeout(r, 20));
+
+  const rxChatFromHost = noAimMsgs.find((m) => m.type === 'chat');
+  assert.ok(rxChatFromHost);
+  assert.equal(rxChatFromHost.text.length, 200);
+  assert.equal(rxChatFromHost.text, 'A'.repeat(200));
+  assert.equal(rxChatFromHost.senderId, 'host_no_aim');
+
+  const rxEmojiFromHost = noAimMsgs.find((m) => m.type === 'emoji');
+  assert.ok(rxEmojiFromHost);
+  assert.equal(rxEmojiFromHost.emoji, '🎱');
+
+  const rxChatFromGuest = hostMsgs.find((m) => m.type === 'chat');
+  assert.ok(rxChatFromGuest);
+  assert.equal(rxChatFromGuest.text, 'Chào đối thủ!');
+  const rxEmojiFromGuest = hostMsgs.find((m) => m.type === 'emoji');
+  assert.ok(rxEmojiFromGuest);
+  assert.equal(rxEmojiFromGuest.emoji, '👏');
+
+  // Verify QoS 1 & retained meta touch on chat/emoji
+  const chatPub = broker.published.find((p) => p.topic === roomTopics(createdNoAim.room).events && p.payload.includes('"type":"chat"'));
+  const emojiPub = broker.published.find((p) => p.topic === roomTopics(createdNoAim.room).events && p.payload.includes('"type":"emoji"'));
+  assert.equal(chatPub?.opts?.qos, 1);
+  assert.equal(emojiPub?.opts?.qos, 1);
+  const touchedMeta = JSON.parse(broker.retained.get(roomTopics(createdNoAim.room).meta).payload);
+  assert.equal(touchedMeta.lastActiveAt, now);
+
+  hostNoAim.destroy();
+  guestNoAim.destroy();
 
   // Guest 2 rejected by pre-check
   const guest2 = new RoomNet({ mqttConnect, nowFn, clientId: 'guest_2' });
@@ -247,7 +338,7 @@ async function runMockIntegration() {
   assert.equal(hostPresenceOff, true);
   assert.equal(host.opponentOnline, false);
 
-  // Guest 1 reconnects with same clientId -> receives { balls, st } snapshot
+  // Guest 1 reconnects with same clientId -> receives { balls, st, rules } snapshot
   const snapBalls = serializeBalls(rackBalls());
   const snapSt = serializeState(newMatchState());
   snapSt.current = 1;
@@ -257,6 +348,7 @@ async function runMockIntegration() {
   assert.equal(rejoined.reconnect, true);
   assert.equal(rejoined.st.current, 1);
   assert.equal(rejoined.balls.length, 16);
+  assert.deepEqual(rejoined.rules, { allowAimAssist: true });
 
   // Aim throttling (30s) vs shot immediate meta update
   const metaT1 = JSON.parse(broker.retained.get(roomTopics('550000').meta).payload).lastActiveAt;
@@ -383,6 +475,12 @@ function connectRawMqtt5(url, clientId) {
           }),
         });
       } else {
+        if (type === 3 && (buf[0] & 6) === 2) {
+          let i = 1; while (buf[i++] & 128) {}
+          const tlen = buf.readUInt16BE(i); i += 2 + tlen;
+          const pid = buf.readUInt16BE(i);
+          ws.send(Buffer.from([0x40, 0x02, pid >> 8, pid & 255]));
+        }
         for (const h of handlers) h(type, buf);
       }
     };
@@ -400,12 +498,22 @@ async function runLiveBrokerCheck() {
 
   const room = `99${String(Date.now()).slice(-4)}`;
   const metaTopic = roomTopics(room).meta;
+  const eventsTopic = roomTopics(room).events;
   let hostWs, guestWs;
   try {
     hostWs = await connectRawMqtt5(DEFAULT_BROKER, `t6_h_${Date.now()}`);
     guestWs = await connectRawMqtt5(DEFAULT_BROKER, `t6_g_${Date.now()}`);
 
-    const metaBody = JSON.stringify({ v: 1, room, hostId: 't6h', guestId: null, status: 'waiting', createdAt: Date.now(), lastActiveAt: Date.now() });
+    const metaBody = JSON.stringify({
+      v: 1,
+      room,
+      hostId: 't6h',
+      guestId: null,
+      status: 'waiting',
+      rules: { allowAimAssist: false },
+      createdAt: Date.now(),
+      lastActiveAt: Date.now(),
+    });
     await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(new Error('Did not receive PUBACK for retained meta')), 5000);
       hostWs.onPacket((type) => {
@@ -417,23 +525,49 @@ async function runLiveBrokerCheck() {
       hostWs.send(pktPublish5(metaTopic, metaBody, { retain: true, qos: 1, pid: 1, expirySec }));
     });
 
-    const got = await new Promise((resolve, reject) => {
+    const gotMeta = await new Promise((resolve, reject) => {
       const t = setTimeout(() => reject(new Error(`Did not receive retained meta from ${DEFAULT_BROKER}`)), 5000);
       guestWs.onPacket((type, buf) => {
-        if (type === 3 && buf.toString('utf8').includes(`"room":"${room}"`)) {
+        const s = buf.toString('utf8');
+        if (type === 3 && s.includes(`"room":"${room}"`) && s.includes('"allowAimAssist":false')) {
           clearTimeout(t);
           resolve(true);
         }
       });
       guestWs.send(pktSubscribe5(2, metaTopic));
     });
-    assert.equal(got, true);
+    assert.equal(gotMeta, true);
 
-    console.log(`t6 live broker (${DEFAULT_BROKER}) MQTT 5.0 check (expiry ${expirySec}s): OK`);
+    // Live chat + emoji roundtrip over MQTT 5.0
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Did not receive SUBACK for events')), 5000);
+      guestWs.onPacket((type, buf) => {
+        if (type === 9 && buf.readUInt16BE(2) === 3) { clearTimeout(t); resolve(); } // SUBACK pid 3
+      });
+      guestWs.send(pktSubscribe5(3, eventsTopic));
+    });
+
+    const chatText = `live_chat_${Date.now()}`;
+    const gotEvents = await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Did not receive live chat/emoji events')), 5000);
+      let hasChat = false, hasEmoji = false;
+      guestWs.onPacket((type, buf) => {
+        if (type !== 3) return;
+        const s = buf.toString('utf8');
+        if (s.includes(`"text":"${chatText}"`)) hasChat = true;
+        if (s.includes('"emoji":"🔥"')) hasEmoji = true;
+        if (hasChat && hasEmoji) { clearTimeout(t); resolve(true); }
+      });
+      hostWs.send(pktPublish5(eventsTopic, JSON.stringify({ type: 'chat', text: chatText, senderId: 't6h', ts: Date.now() }), { qos: 1, pid: 4 }));
+      hostWs.send(pktPublish5(eventsTopic, JSON.stringify({ type: 'emoji', emoji: '🔥', senderId: 't6h', ts: Date.now() }), { qos: 1, pid: 5 }));
+    });
+    assert.equal(gotEvents, true);
+
+    console.log(`t6 live broker (${DEFAULT_BROKER}) MQTT 5.0 check (expiry ${expirySec}s, rules + chat/emoji): OK`);
   } finally {
     if (hostWs) {
       try {
-        hostWs.send(pktPublish5(metaTopic, '', { retain: true, qos: 1, pid: 3 }));
+        hostWs.send(pktPublish5(metaTopic, '', { retain: true, qos: 1, pid: 6 }));
         await new Promise((r) => setTimeout(r, 200));
       } catch { /* bỏ qua */ }
     }

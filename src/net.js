@@ -87,7 +87,13 @@ export function isMetaExpired(meta, now = Date.now(), ttlMs = DEFAULT_TTL_MS) {
   return now - meta.lastActiveAt >= ttlMs;
 }
 
-export function buildMetaPayload({ room, hostId, guestId = null, status = 'waiting', createdAt, lastActiveAt }) {
+export function normalizeRoomRules(rules) {
+  return {
+    allowAimAssist: rules?.allowAimAssist !== false,
+  };
+}
+
+export function buildMetaPayload({ room, hostId, guestId = null, status = 'waiting', rules, createdAt, lastActiveAt }) {
   const now = Date.now();
   return {
     v: 1,
@@ -95,6 +101,7 @@ export function buildMetaPayload({ room, hostId, guestId = null, status = 'waiti
     hostId,
     guestId,
     status,
+    rules: normalizeRoomRules(rules),
     createdAt: createdAt ?? now,
     lastActiveAt: lastActiveAt ?? now,
   };
@@ -420,9 +427,10 @@ export class RoomNet {
     this.emit('expired', { msg: 'Phòng đã tự động đóng sau 3 giờ không hoạt động' });
   }
 
-  async createRoom() {
+  async createRoom({ rules } = {}) {
     this.destroy();
     this.closed = false;
+    const roomRules = normalizeRoomRules(rules);
 
     for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
       const room = generateRoomCode(this.rng);
@@ -467,6 +475,7 @@ export class RoomNet {
         hostId: this.clientId,
         guestId: null,
         status: 'waiting',
+        rules: roomRules,
         createdAt: now,
         lastActiveAt: now,
       });
@@ -481,7 +490,13 @@ export class RoomNet {
       await this._publishPresence(true);
       this._startIdleWatcher();
 
-      return { room, clientId: this.clientId, role: 0, meta: { ...this.meta } };
+      return {
+        room,
+        clientId: this.clientId,
+        role: 0,
+        rules: { ...this.meta.rules },
+        meta: { ...this.meta },
+      };
     }
 
     throw new Error('Không thể tạo mã phòng duy nhất, vui lòng thử lại');
@@ -574,7 +589,7 @@ export class RoomNet {
         throw new Error('Phòng đã đầy (tối đa 2 người)');
       }
 
-      this.meta = meta;
+      this.meta = { ...meta, rules: normalizeRoomRules(meta.rules) };
       this.opponentId = meta.hostId;
 
       this._bindClientEvents(client);
@@ -618,6 +633,8 @@ export class RoomNet {
         throw new Error(ack.msg || 'Không thể vào phòng');
       }
 
+      const rules = normalizeRoomRules(ack.rules ?? this.meta.rules);
+      this.meta.rules = rules;
       this.lastActivityAt = this.nowFn();
       this.opponentOnline = true;
       this._startIdleWatcher();
@@ -628,6 +645,7 @@ export class RoomNet {
         role: 1,
         hostId: ack.hostId || meta.hostId,
         reconnect: Boolean(ack.reconnect),
+        rules,
         balls: ack.balls || null,
         st: ack.st || null,
       };
@@ -675,7 +693,7 @@ export class RoomNet {
         ) {
           this._publish(this.topics.inbox(msg.clientId), {
             type: 'meta_res',
-            meta: { ...this.meta },
+            meta: { ...this.meta, rules: normalizeRoomRules(this.meta.rules) },
           }, { qos: 1 });
         }
         return;
@@ -725,6 +743,7 @@ export class RoomNet {
     const now = this.nowFn();
     const cid = req.clientId;
     if (!cid || cid === this.clientId) return;
+    const rules = normalizeRoomRules(this.meta.rules);
 
     if (this.meta.status === 'closed' || isMetaExpired(this.meta, now, this.ttlMs)) {
       await this._publish(this.topics.inbox(cid), {
@@ -749,6 +768,7 @@ export class RoomNet {
         room: this.room,
         role: 1,
         hostId: this.clientId,
+        rules,
       }, { qos: 1 });
       this.emit('guestJoined', { guestId: cid, reconnect: false });
       return;
@@ -767,6 +787,7 @@ export class RoomNet {
         room: this.room,
         role: 1,
         hostId: this.clientId,
+        rules,
         balls: snap.balls || null,
         st: snap.st || null,
       }, { qos: 1 });
@@ -811,7 +832,23 @@ export class RoomNet {
   sendPlaceConfirm(data) { return this.sendEvent('place_confirm', data); }
   sendShot(data) { return this.sendEvent('shot', data); }
   sendShotResult(data) { return this.sendEvent('shot_result', data); }
-  sendMatchStart(data) { return this.sendEvent('match_start', data); }
+
+  sendMatchStart(data = {}) {
+    const rules = normalizeRoomRules(data?.rules ?? this.meta?.rules);
+    return this.sendEvent('match_start', { ...data, rules });
+  }
+
+  sendChat(rawText) {
+    const text = String(rawText ?? '').trim().slice(0, 200).trim();
+    if (!text) return Promise.reject(new Error('Tin nhắn không được để trống'));
+    return this.sendEvent('chat', { text });
+  }
+
+  sendEmoji(rawEmoji) {
+    const emoji = String(rawEmoji ?? '').trim();
+    if (!emoji || emoji.length > 8) return Promise.reject(new Error('Biểu cảm không hợp lệ'));
+    return this.sendEvent('emoji', { emoji });
+  }
 
   sendRematchReq(data = {}) {
     if (!this.client || this.closed || !this.topics) return Promise.resolve();

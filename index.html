@@ -34,7 +34,7 @@
       <button class="card" id="btnMatch">
         <div class="card-ico">🏆</div>
         <h2>Phòng Thi Đấu</h2>
-        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó), 2 người chung máy hoặc Online qua mã phòng.</p>
+        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó) hoặc Online qua mã phòng.</p>
       </button>
     </div>
     <div class="lobby-actions">
@@ -51,7 +51,6 @@
     <div class="group-title">Chế độ chơi</div>
     <div class="seg" id="segMode">
       <button class="seg-btn active" data-mode="ai">🤖 Đấu với AI</button>
-      <button class="seg-btn" data-mode="pvp">👥 2 Người chơi</button>
       <button class="seg-btn" data-mode="online">🌐 Online</button>
     </div>
     <div id="aiLevelBox">
@@ -65,6 +64,13 @@
     <div id="onlineBox" class="online-box hidden">
       <div class="online-sec">
         <div class="group-title">Tạo Phòng Mới</div>
+        <div class="online-rule-row">
+          <label class="rule-toggle" for="chkAllowAimAssist">
+            <input id="chkAllowAimAssist" type="checkbox" checked>
+            <span>Cho phép dùng "Đường ngắm"</span>
+          </label>
+          <span id="ruleAimHint" class="rule-hint">Bật</span>
+        </div>
         <button class="btn primary full" id="btnCreateRoom">Tạo phòng mới</button>
         <div id="onlineCreated" class="online-created hidden">
           <div class="room-code-box">
@@ -75,6 +81,7 @@
             <button class="btn sm" id="btnCopyCode">📋 Sao chép mã</button>
             <button class="btn sm" id="btnCopyLink">🔗 Sao chép link</button>
           </div>
+          <div id="onlineRoomRule" class="online-rule-pill">Luật phòng: Đường ngắm Bật</div>
           <div id="onlineHostStatus" class="online-host-status">
             <span class="pulse-dot"></span>
             <span id="onlineHostStatusText">Đang chờ người chơi 2… (1/2) · Tự hủy sau 3h không hoạt động</span>
@@ -189,6 +196,37 @@
         <button class="btn glass sm" id="btnMove">✥ Đặt lại bi</button>
       </div>
       <div id="trayBox" class="tray hidden"><div class="tray-title">Bi đã xuống lỗ (bấm để đặt lại):</div><div id="tray"></div></div>
+    </div>
+  </div>
+
+  <!-- Chat & Emoji trong phòng Online -->
+  <div id="onlineChatWrap" class="online-chat-wrap hidden">
+    <div id="chatPanel" class="chat-panel hidden" role="dialog" aria-label="Trò chuyện trong phòng">
+      <div class="chat-head">
+        <span>💬 Trò chuyện</span>
+        <button class="mini" id="btnChatClose" type="button" title="Thu gọn">✕</button>
+      </div>
+      <div id="chatMessages" class="chat-messages" aria-live="polite">
+        <div class="chat-empty">Chưa có tin nhắn nào.</div>
+      </div>
+      <form id="chatForm" class="chat-form">
+        <input id="chatInput" class="chat-input" type="text" maxlength="200" placeholder="Nhắn tin…" autocomplete="off" aria-label="Nhập tin nhắn">
+        <button id="btnChatSend" class="btn primary sm" type="submit">Gửi</button>
+      </form>
+    </div>
+    <div class="chat-bar">
+      <div class="emoji-bar" role="group" aria-label="Biểu cảm nhanh">
+        <button class="btn glass sm emoji-btn" type="button" data-emoji="👏" title="Vỗ tay">👏</button>
+        <button class="btn glass sm emoji-btn" type="button" data-emoji="🔥" title="Cháy quá">🔥</button>
+        <button class="btn glass sm emoji-btn" type="button" data-emoji="😂" title="Haha">😂</button>
+        <button class="btn glass sm emoji-btn" type="button" data-emoji="😮" title="Ồ">😮</button>
+        <button class="btn glass sm emoji-btn" type="button" data-emoji="👍" title="Tuyệt">👍</button>
+        <button class="btn glass sm emoji-btn" type="button" data-emoji="🎱" title="Bi số 8">🎱</button>
+      </div>
+      <button id="btnChatToggle" class="btn glass sm chat-toggle" type="button">
+        <span>💬 Chat</span>
+        <span id="chatUnread" class="chat-unread hidden">0</span>
+      </button>
     </div>
   </div>
 
