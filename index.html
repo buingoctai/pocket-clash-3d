@@ -12,7 +12,8 @@
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+  "mqtt": "https://cdn.jsdelivr.net/npm/mqtt@5/+esm"
 } }
 </script>
 </head>
@@ -33,7 +34,7 @@
       <button class="card" id="btnMatch">
         <div class="card-ico">🏆</div>
         <h2>Phòng Thi Đấu</h2>
-        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó) hoặc 2 người chơi chung máy.</p>
+        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó), 2 người chung máy hoặc Online qua mã phòng.</p>
       </button>
     </div>
     <div class="lobby-actions">
@@ -51,6 +52,7 @@
     <div class="seg" id="segMode">
       <button class="seg-btn active" data-mode="ai">🤖 Đấu với AI</button>
       <button class="seg-btn" data-mode="pvp">👥 2 Người chơi</button>
+      <button class="seg-btn" data-mode="online">🌐 Online</button>
     </div>
     <div id="aiLevelBox">
       <div class="group-title">Độ khó của AI</div>
@@ -58,6 +60,35 @@
         <button class="seg-btn" data-level="easy">Dễ</button>
         <button class="seg-btn active" data-level="medium">Trung bình</button>
         <button class="seg-btn" data-level="hard">Khó</button>
+      </div>
+    </div>
+    <div id="onlineBox" class="online-box hidden">
+      <div class="online-sec">
+        <div class="group-title">Tạo Phòng Mới</div>
+        <button class="btn primary full" id="btnCreateRoom">Tạo phòng mới</button>
+        <div id="onlineCreated" class="online-created hidden">
+          <div class="room-code-box">
+            <span class="room-code-label">Mã phòng</span>
+            <div id="onlineRoomCode" class="room-code mono">--- ---</div>
+          </div>
+          <div class="online-copy-row">
+            <button class="btn sm" id="btnCopyCode">📋 Sao chép mã</button>
+            <button class="btn sm" id="btnCopyLink">🔗 Sao chép link</button>
+          </div>
+          <div id="onlineHostStatus" class="online-host-status">
+            <span class="pulse-dot"></span>
+            <span id="onlineHostStatusText">Đang chờ người chơi 2… (1/2) · Tự hủy sau 3h không hoạt động</span>
+          </div>
+          <button class="btn ghost sm danger-text" id="btnCancelRoom">Hủy phòng</button>
+        </div>
+      </div>
+      <div class="online-sec">
+        <div class="group-title">Vào Phòng</div>
+        <div class="online-join-row">
+          <input id="inputRoomCode" class="room-input mono" type="text" inputmode="numeric" maxlength="7" placeholder="482 913" aria-label="Mã phòng 6 số">
+          <button class="btn primary" id="btnJoinRoom">Vào bàn</button>
+        </div>
+        <div id="onlineJoinStatus" class="online-feedback" aria-live="polite"></div>
       </div>
     </div>
     <div class="modal-actions">
@@ -110,6 +141,7 @@
     <h2 id="resultTitle">Kết quả</h2>
     <p id="resultReason" class="muted"></p>
     <div id="resultStats" class="stats"></div>
+    <p id="resultOnlineStatus" class="online-feedback hidden"></p>
     <div class="modal-actions">
       <button class="btn ghost" id="btnResultLobby">Về Sảnh</button>
       <button class="btn primary" id="btnRematch">Đấu lại</button>
@@ -118,9 +150,16 @@
 </section>
 
 <!-- HUD -->
+<div id="banner" class="banner hidden"></div>
 <div id="hud" class="hidden">
   <div class="topbar">
-    <button class="btn glass" id="btnBack">← Sảnh</button>
+    <div class="top-left">
+      <button class="btn glass" id="btnBack">← Sảnh</button>
+      <button class="btn glass online-badge hidden" id="onlineBadge" title="Bấm để sao chép mã phòng">
+        <span class="status-dot ok" id="onlineDot"></span>
+        <span id="onlineBadgeText" class="mono">🌐 Phòng --- --- · 2/2</span>
+      </button>
+    </div>
     <div class="players" id="players">
       <div class="pcard" id="p0"><div class="pname"></div><div class="pgroup"></div><div class="pballs"></div></div>
       <div class="vs">VS</div>
@@ -131,8 +170,6 @@
       <button class="btn glass icon" id="btnHelp" title="Hướng dẫn">?</button>
     </div>
   </div>
-  <div id="banner" class="banner hidden"></div>
-
   <!-- Bảng bài tập -->
   <div id="trainPanel" class="panel train">
     <div class="panel-head"><span id="trainLevel">Cấp 1</span><button class="mini" id="btnCollapse" title="Thu gọn">▾</button></div>
