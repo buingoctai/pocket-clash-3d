@@ -127,6 +127,7 @@ class MockClient {
 
 // ----------------------------------------------------------------- 1. Unit tests
 {
+  assert.equal(DEFAULT_BROKER, 'wss://broker.hivemq.com:8884/mqtt');
   assert.equal(DEFAULT_TTL_MS, 10800000);
   assert.equal(normalizeRoomCode('482 913abc'), '482913');
   assert.equal(formatRoomCode('482913'), '482 913');
@@ -141,7 +142,7 @@ class MockClient {
   }
 
   assert.equal(resolveBrokerUrl(''), DEFAULT_BROKER);
-  assert.equal(resolveBrokerUrl('?broker=wss://test.mosquitto.org:8081/mqtt'), 'wss://test.mosquitto.org:8081/mqtt');
+  assert.equal(resolveBrokerUrl('?broker=wss://broker.emqx.io:8084/mqtt'), 'wss://broker.emqx.io:8084/mqtt');
   assert.equal(resolveTtlMs(''), DEFAULT_TTL_MS);
   assert.equal(resolveTtlMs('?ttlMs=2500'), 2500);
 
@@ -178,7 +179,7 @@ class MockClient {
   console.log('t6 unit checks: OK');
 }
 
-// ----------------------------------------------------------------- 2. Collision retry + MQTT 5 options + Max 2 Players + Reconnect + LWT + TTL
+// ----------------------------------------------------------------- 2. Collision retry + MQTT 5 options + Max 2 Players + Reconnect + LWT + TTL + meta_req fallback
 async function runMockIntegration() {
   const broker = new MockBroker();
   const mqttConnect = (u, o) => broker.connect(u, o);
@@ -268,6 +269,17 @@ async function runMockIntegration() {
   const metaT3 = JSON.parse(broker.retained.get(roomTopics('550000').meta).payload).lastActiveAt;
   assert.equal(metaT3, now);
 
+  // Active meta_req fallback when broker fails to deliver retained meta
+  const hostNoRet = new RoomNet({ mqttConnect, probeMs: 20, nowFn, clientId: 'host_nr', rng: () => 0.7 });
+  const createdNr = await hostNoRet.createRoom();
+  broker.retained.delete(roomTopics(createdNr.room).meta);
+  const guestNoRet = new RoomNet({ mqttConnect, nowFn, clientId: 'guest_nr', metaTimeoutMs: 600 });
+  const joinedNr = await guestNoRet.joinRoom(createdNr.room);
+  assert.equal(joinedNr.room, createdNr.room);
+  assert.equal(joinedNr.role, 1);
+  hostNoRet.destroy();
+  guestNoRet.destroy();
+
   // 3h TTL expiry watcher test using short ttlMs
   let hostExpired = false, guestExpired = false;
   host.on('expired', () => { hostExpired = true; });
@@ -296,7 +308,7 @@ async function runMockIntegration() {
   console.log('t6 mock integration checks: OK');
 }
 
-// ----------------------------------------------------------------- 3. Live MQTT 5.0 over WSS test (broker.emqx.io)
+// ----------------------------------------------------------------- 3. Live MQTT 5.0 over WSS test (DEFAULT_BROKER)
 function encodeVarInt(n) {
   const out = [];
   do {
@@ -378,6 +390,14 @@ function connectRawMqtt5(url, clientId) {
 }
 
 async function runLiveBrokerCheck() {
+  if (process.env.SKIP_LIVE_MQTT === '1' || process.argv.includes('--offline')) {
+    console.log('t6 live broker check skipped (offline mode)');
+    return;
+  }
+
+  const expirySec = Math.ceil(DEFAULT_TTL_MS / 1000); // 10800s (3h TTL)
+  assert.equal(expirySec, 10800);
+
   const room = `99${String(Date.now()).slice(-4)}`;
   const metaTopic = roomTopics(room).meta;
   let hostWs, guestWs;
@@ -386,11 +406,19 @@ async function runLiveBrokerCheck() {
     guestWs = await connectRawMqtt5(DEFAULT_BROKER, `t6_g_${Date.now()}`);
 
     const metaBody = JSON.stringify({ v: 1, room, hostId: 't6h', guestId: null, status: 'waiting', createdAt: Date.now(), lastActiveAt: Date.now() });
-    hostWs.send(pktPublish5(metaTopic, metaBody, { retain: true, qos: 1, pid: 1, expirySec: 60 }));
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Did not receive PUBACK for retained meta')), 5000);
+      hostWs.onPacket((type) => {
+        if (type === 4) { // PUBACK
+          clearTimeout(t);
+          resolve();
+        }
+      });
+      hostWs.send(pktPublish5(metaTopic, metaBody, { retain: true, qos: 1, pid: 1, expirySec }));
+    });
 
     const got = await new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('Did not receive retained meta from live broker')), 5000);
+      const t = setTimeout(() => reject(new Error(`Did not receive retained meta from ${DEFAULT_BROKER}`)), 5000);
       guestWs.onPacket((type, buf) => {
         if (type === 3 && buf.toString('utf8').includes(`"room":"${room}"`)) {
           clearTimeout(t);
@@ -401,13 +429,14 @@ async function runLiveBrokerCheck() {
     });
     assert.equal(got, true);
 
-    // Cleanup retained meta on public broker
-    hostWs.send(pktPublish5(metaTopic, '', { retain: true, qos: 1, pid: 3 }));
-    await new Promise((r) => setTimeout(r, 200));
-    console.log('t6 live broker (wss://broker.emqx.io:8084/mqtt) MQTT 5.0 check: OK');
-  } catch (err) {
-    console.log('t6 live broker check skipped/unreachable:', err?.message || err);
+    console.log(`t6 live broker (${DEFAULT_BROKER}) MQTT 5.0 check (expiry ${expirySec}s): OK`);
   } finally {
+    if (hostWs) {
+      try {
+        hostWs.send(pktPublish5(metaTopic, '', { retain: true, qos: 1, pid: 3 }));
+        await new Promise((r) => setTimeout(r, 200));
+      } catch { /* bỏ qua */ }
+    }
     await Promise.all([hostWs?.close(), guestWs?.close()]);
   }
 }

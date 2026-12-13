@@ -1,8 +1,7 @@
 // Lớp mạng Zero-Backend dùng MQTT 5.0 over Secure WebSockets (WSS).
 // Hỗ trợ tạo/vào phòng 6 số, khóa tối đa 2 người, LWT presence, và tự hủy sau 3h không hoạt động.
 
-export const DEFAULT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
-export const FALLBACK_BROKER = 'wss://test.mosquitto.org:8081/mqtt';
+export const DEFAULT_BROKER = 'wss://broker.hivemq.com:8884/mqtt';
 export const DEFAULT_TTL_MS = 3 * 60 * 60 * 1000; // 10800000 ms (3 giờ)
 export const TOPIC_PREFIX = 'pocket-clash-3d/v1/rooms';
 export const META_TOUCH_THROTTLE_MS = 30000;
@@ -506,30 +505,56 @@ export class RoomNet {
     this.connected = true;
 
     try {
-      // Đọc retained meta để kiểm tra trước khi xin vào phòng
+      // Đăng ký inbox trước để vừa nhận retained meta vừa hỗ trợ hỏi chủ phòng (meta_req) nếu broker chậm retained
+      await this._subscribe(topics.inbox(this.clientId), 1);
+
       const meta = await new Promise((resolve, reject) => {
         let done = false;
+        const cleanup = () => {
+          clearTimeout(timer);
+          clearTimeout(reqTimer);
+          client.removeListener('message', onMeta);
+        };
         const timer = setTimeout(() => {
           if (!done) {
             done = true;
-            client.removeListener('message', onMeta);
+            cleanup();
             reject(new Error('Không tìm thấy phòng hoặc phòng đã đóng'));
           }
         }, this.metaTimeoutMs);
 
+        const reqDelay = Math.min(450, Math.max(80, Math.floor(this.metaTimeoutMs / 3)));
+        const reqTimer = setTimeout(() => {
+          if (done || this.closed) return;
+          this._publish(topics.host, {
+            type: 'meta_req',
+            clientId: this.clientId,
+            ts: this.nowFn(),
+          }, { qos: 1 });
+        }, reqDelay);
+
         const onMeta = (topic, raw) => {
-          if (topic !== topics.meta || done) return;
-          done = true;
-          clearTimeout(timer);
-          client.removeListener('message', onMeta);
-          resolve(parseJson(raw));
+          if (done) return;
+          if (topic === topics.meta) {
+            done = true;
+            cleanup();
+            resolve(parseJson(raw));
+            return;
+          }
+          if (topic === topics.inbox(this.clientId)) {
+            const msg = parseJson(raw);
+            if (msg?.type === 'meta_res' && msg.meta) {
+              done = true;
+              cleanup();
+              resolve(msg.meta);
+            }
+          }
         };
         client.on('message', onMeta);
         client.subscribe(topics.meta, { qos: 1 }, (err) => {
           if (err && !done) {
             done = true;
-            clearTimeout(timer);
-            client.removeListener('message', onMeta);
+            cleanup();
             reject(err);
           }
         });
@@ -555,7 +580,7 @@ export class RoomNet {
       this._bindClientEvents(client);
       client.on('message', (topic, raw) => this._onMessage(topic, raw));
 
-      // Đăng ký kênh nhận phản hồi, sự kiện, và hiện diện trước khi gửi join_req
+      // Đăng ký kênh sự kiện và hiện diện trước khi gửi join_req (inbox đã đăng ký ở trên)
       const ackPromise = new Promise((resolve, reject) => {
         let done = false;
         const timer = setTimeout(() => {
@@ -578,7 +603,6 @@ export class RoomNet {
         client.on('message', onAck);
       });
 
-      await this._subscribe(topics.inbox(this.clientId), 1);
       await this._subscribe(topics.events, 1);
       await this._subscribe(topics.presence(meta.hostId), 1);
 
@@ -633,7 +657,7 @@ export class RoomNet {
 
     // Meta update (theo dõi từ phía khách)
     if (topic === this.topics.meta) {
-      if (msg.status === 'closed') {
+      if (this.role === 1 && msg.status === 'closed') {
         this._handleRemoteClosed(msg.hostId);
       }
       return;
@@ -641,6 +665,21 @@ export class RoomNet {
 
     // Tin nhắn gửi tới Host
     if (topic === this.topics.host && this.role === 0) {
+      if (msg.type === 'meta_req') {
+        if (
+          msg.clientId &&
+          msg.clientId !== this.clientId &&
+          this.meta &&
+          this.meta.status !== 'closed' &&
+          !isMetaExpired(this.meta, this.nowFn(), this.ttlMs)
+        ) {
+          this._publish(this.topics.inbox(msg.clientId), {
+            type: 'meta_res',
+            meta: { ...this.meta },
+          }, { qos: 1 });
+        }
+        return;
+      }
       if (msg.type === 'join_req') {
         this._joinQueue = this._joinQueue.then(() => this._handleJoinReq(msg));
         return;

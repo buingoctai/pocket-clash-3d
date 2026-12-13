@@ -173,3 +173,33 @@ kbd { font-family: 'JetBrains Mono', monospace; font-size: 11px; background: #0b
   .hitball { width: 80px; height: 80px; } .hitpanel { width: 130px; }
   .btn.cam { padding: 6px 8px; font-size: 11px; }
 }
+
+@media (max-width: 640px) {
+  .topbar { top: 8px; left: 8px; right: 8px; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .top-left { order: 1; flex: 1 1 auto; min-width: 0; gap: 6px; }
+  .top-right { order: 2; gap: 6px; flex: 0 0 auto; }
+  .top-left .btn { padding: 6px 9px; font-size: 12px; }
+  .online-badge { padding: 6px 8px; font-size: 11px; max-width: 100%; }
+  .top-right .btn.icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; }
+  .players { order: 3; flex: 1 0 100%; width: 100%; gap: 6px; }
+  .pcard { min-width: 0; flex: 1 1 0; padding: 5px 8px; }
+  .pname { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pgroup { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pballs { flex-wrap: wrap; min-height: 12px; }
+  .pdot { width: 10px; height: 10px; }
+  .vs { font-size: 10px; flex: 0 0 auto; }
+  .banner { top: 118px; max-width: calc(100vw - 24px); padding: 7px 12px; font-size: 12.5px; }
+  .train { left: 8px; top: 52px; width: min(250px, calc(100vw - 64px)); max-height: calc(100vh - 265px); }
+  .powerwrap { right: 10px; top: 44%; gap: 4px; }
+  .powerbar { width: 30px; height: min(220px, 30vh); }
+  .power-val { font-size: 13px; }
+  .hitpanel { left: 8px; bottom: 76px; width: 136px; padding: 7px 8px; }
+  .hitball { width: 68px; height: 68px; margin: 6px auto 3px; }
+  .hitball::after { box-shadow: inset 0 0 0 calc(68px * 0.19) rgba(239,68,68,.22); }
+  .hit-label { font-size: 11px; }
+  .elevpanel { right: 8px; bottom: 76px; width: calc(100% - 160px); max-width: 210px; padding: 8px 10px; }
+  .bottom-center { left: 8px; right: 8px; bottom: 8px; transform: none; gap: 4px; }
+  .camrow { flex-wrap: wrap; justify-content: center; gap: 4px; }
+  .btn.cam { padding: 5px 7px; font-size: 11px; }
+  .bottom-center .btn.sm { padding: 5px 8px; font-size: 11px; }
+}
