@@ -160,14 +160,14 @@ class MockClient {
   const mNoAim = buildMetaPayload({ room: '123456', hostId: 'h1', rules: { allowAimAssist: false } });
   assert.deepEqual(mNoAim.rules, { allowAimAssist: false });
 
-  // No local pvp mode left in index.html, src/ui.js, src/main.js
+  // Match modes (ai, local, online) wired cleanly in index.html, src/ui.js, src/main.js
   const htmlSrc = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   const uiSrc = fs.readFileSync(new URL('../src/ui.js', import.meta.url), 'utf8');
   const mainSrc = fs.readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-  assert.equal(/data-mode=["']pvp["']/.test(htmlSrc), false, 'index.html must not contain data-mode="pvp"');
-  assert.equal(htmlSrc.includes('2 người chung máy'), false, 'index.html must not mention 2 người chung máy');
-  assert.equal(/\bpvp\b/.test(uiSrc), false, 'src/ui.js must not reference pvp');
-  assert.equal(/\bpvp\b/.test(mainSrc), false, 'src/main.js must not reference pvp');
+  assert.equal(/data-mode=["']ai["']/.test(htmlSrc), true, 'index.html must contain data-mode="ai"');
+  assert.equal(/data-mode=["']local["']/.test(htmlSrc), true, 'index.html must contain data-mode="local"');
+  assert.equal(/data-mode=["']online["']/.test(htmlSrc), true, 'index.html must contain data-mode="online"');
+  assert.equal(uiSrc.includes("mode === 'local'") && mainSrc.includes("G.opts.mode === 'local'"), true, 'src/ui.js and src/main.js must support local mode alongside online');
 
   const mem = new Map();
   const store = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) };

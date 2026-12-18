@@ -1,7 +1,13 @@
-// Quản lý giao diện: Sảnh chờ, HUD, widget điểm chạm, thanh lực, banner, bảng bài tập, phòng Online, Chat & Emoji.
+// Quản lý giao diện: Sảnh chờ, HUD, widget điểm chạm, thanh lực, banner, bảng bài tập, 2P Offline, phòng Online, Chat & Emoji.
 import { HIT_LIMIT, colorOf, GROUP_NAME } from './constants.js';
 import { DRILLS, LEVEL_NAMES } from './training.js';
 import { formatRoomCode, normalizeRoomCode } from './net.js';
+import {
+  validateLocalNames,
+  swapLocalNames,
+  loadSavedLocalNames,
+  saveLocalNames,
+} from './local.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -41,16 +47,40 @@ export class UI {
   hide(id) { $(id).classList.add('hidden'); }
 
   setMatchMode(mode) {
-    const m = mode === 'online' ? 'online' : 'ai';
+    const m = mode === 'online' ? 'online' : mode === 'local' ? 'local' : 'ai';
     this.matchOpts.mode = m;
     document.querySelectorAll('#segMode .seg-btn').forEach((x) => x.classList.toggle('active', x.dataset.mode === m));
     $('aiLevelBox').classList.toggle('hidden', m !== 'ai');
+    $('localBox').classList.toggle('hidden', m !== 'local');
     $('onlineBox').classList.toggle('hidden', m !== 'online');
     $('btnSetupStart').classList.toggle('hidden', m === 'online');
+    if (m === 'local') this.setLocalNameError('');
+  }
+
+  setLocalNameError(msg = '') {
+    const el = $('localNameError');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('visible', Boolean(msg));
+  }
+
+  loadLocalNameInputs() {
+    const saved = loadSavedLocalNames();
+    const p1 = $('inputPlayer1');
+    const p2 = $('inputPlayer2');
+    if (p1) p1.value = saved.p1;
+    if (p2) p2.value = saved.p2;
+    this.setLocalNameError('');
+  }
+
+  setLocalBadgeVisible(visible) {
+    const b = $('localBadge');
+    if (b) b.classList.toggle('hidden', !visible);
   }
 
   openOnlineSetup(prefillCode = '') {
     this.hide('lobby');
+    this.loadLocalNameInputs();
     this.show('matchSetup');
     this.setMatchMode('online');
     if (prefillCode) {
@@ -137,7 +167,12 @@ export class UI {
 
   bindModals() {
     $('btnTraining').onclick = () => this.emit('startTraining');
-    $('btnMatch').onclick = () => { this.hide('lobby'); this.show('matchSetup'); this.emit('ui'); };
+    $('btnMatch').onclick = () => {
+      this.hide('lobby');
+      this.loadLocalNameInputs();
+      this.show('matchSetup');
+      this.emit('ui');
+    };
     $('btnSetupBack').onclick = () => { this.hide('matchSetup'); this.show('lobby'); this.emit('setupBack'); };
     this.matchOpts = { mode: 'ai', level: 'medium', allowAimAssist: true };
     for (const b of document.querySelectorAll('#segMode .seg-btn')) b.onclick = () => {
@@ -148,9 +183,55 @@ export class UI {
       this.matchOpts.level = b.dataset.level;
     };
     $('btnSetupStart').onclick = () => {
+      if (this.matchOpts.mode === 'local') {
+        const p1 = $('inputPlayer1')?.value ?? '';
+        const p2 = $('inputPlayer2')?.value ?? '';
+        const check = validateLocalNames(p1, p2);
+        if (!check.ok) {
+          this.setLocalNameError(check.error);
+          $('inputPlayer2')?.focus();
+          return;
+        }
+        this.setLocalNameError('');
+        saveLocalNames(check.names);
+        this.hide('matchSetup');
+        this.emit('startMatch', { mode: 'local', names: check.names, starter: 0 });
+        return;
+      }
       this.hide('matchSetup');
       this.emit('startMatch', { mode: 'ai', level: this.matchOpts.level });
     };
+
+    // Thiết lập 2 Người (Offline)
+    const inpP1 = $('inputPlayer1');
+    const inpP2 = $('inputPlayer2');
+    if (inpP1) {
+      inpP1.addEventListener('input', () => this.setLocalNameError(''));
+      inpP1.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          inpP2?.focus();
+        }
+      });
+    }
+    if (inpP2) {
+      inpP2.addEventListener('input', () => this.setLocalNameError(''));
+      inpP2.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          $('btnSetupStart').click();
+        }
+      });
+    }
+    const btnSwap = $('btnSwapNames');
+    if (btnSwap) {
+      btnSwap.onclick = () => {
+        const [next1, next2] = swapLocalNames(inpP1?.value ?? '', inpP2?.value ?? '');
+        if (inpP1) inpP1.value = next1;
+        if (inpP2) inpP2.value = next2;
+        this.setLocalNameError('');
+      };
+    }
 
     const chkAim = $('chkAllowAimAssist');
     if (chkAim) {
@@ -313,7 +394,7 @@ export class UI {
     this.updateChatUnread();
     this.setChatOpen(false);
     const box = $('chatMessages');
-    box.innerHTML = '';
+    box.textContent = '';
     const empty = document.createElement('div');
     empty.className = 'chat-empty';
     empty.textContent = 'Chưa có tin nhắn nào.';
@@ -403,7 +484,7 @@ export class UI {
   setToggle(id, on, label) { const b = $(id); b.classList.toggle('active', on); if (label) b.textContent = `${label}: ${on ? 'Bật' : 'Tắt'}`; }
 
   banner(msg, kind = '', ms = 3500) {
-    const b = $('banner'); b.textContent = msg; b.className = `banner ${kind}`;
+    const b = $('banner'); b.textContent = msg; b.className = `banner ${kind}`.trim();
     clearTimeout(this.bannerTimer);
     if (ms) this.bannerTimer = setTimeout(() => b.classList.add('hidden'), ms);
   }
@@ -426,7 +507,7 @@ export class UI {
   }
   setMoveTool(on) { $('btnMove').classList.toggle('on', on); }
   setTray(balls, onPick) {
-    const t = $('tray'); t.innerHTML = '';
+    const t = $('tray'); t.textContent = '';
     const out = balls.filter((b) => b.state === 'pocketed');
     $('trayBox').classList.toggle('hidden', !out.length);
     for (const b of out) {
@@ -438,13 +519,51 @@ export class UI {
 
   // Bảng người chơi
   setPlayers(names, st, balls, current) {
+    const isLocal = Boolean(names.local);
     for (let p = 0; p < 2; p++) {
       const el = $(`p${p}`);
-      el.classList.toggle('turn', current === p);
-      el.querySelector('.pname').textContent = `${p === 0 ? '👤' : names.ai ? '🤖' : '👤'} ${names[p]}`;
+      const active = current === p;
+      el.classList.toggle('turn', active);
+      el.classList.toggle('inactive', !active);
+      el.classList.toggle('is-local', isLocal);
+      el.classList.toggle('p1-card', isLocal && p === 0);
+      el.classList.toggle('p2-card', isLocal && p === 1);
+
+      const label = String(names[p] ?? '');
+      const sig = `${isLocal ? 'L' : names.ai ? 'A' : 'O'}|${active ? 1 : 0}|${label}`;
+      if (el.dataset.nameSig !== sig) {
+        el.dataset.nameSig = sig;
+        const nameEl = el.querySelector('.pname');
+        nameEl.textContent = '';
+        if (isLocal) {
+          const badge = document.createElement('span');
+          badge.className = `pbadge ${p === 0 ? 'p1' : 'p2'}`;
+          badge.textContent = p === 0 ? 'P1' : 'P2';
+          nameEl.appendChild(badge);
+        } else {
+          const ico = document.createElement('span');
+          ico.className = 'pname-ico';
+          ico.textContent = p === 0 ? '👤' : names.ai ? '🤖' : '👤';
+          nameEl.appendChild(ico);
+        }
+
+        const txt = document.createElement('span');
+        txt.className = 'pname-text';
+        txt.textContent = label;
+        txt.title = label;
+        nameEl.appendChild(txt);
+
+        if (isLocal && active) {
+          const pill = document.createElement('span');
+          pill.className = 'turn-pill';
+          pill.textContent = 'ĐANG ĐÁNH';
+          nameEl.appendChild(pill);
+        }
+      }
+
       const g = st.groups[p];
       el.querySelector('.pgroup').textContent = g ? GROUP_NAME[g] : 'Bàn mở – chưa chọn nhóm';
-      const dots = el.querySelector('.pballs'); dots.innerHTML = '';
+      const dots = el.querySelector('.pballs'); dots.textContent = '';
       if (g) {
         const ids = g === 'solid' ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
         for (const id of ids) {
@@ -458,8 +577,21 @@ export class UI {
   }
 
   showResult(title, reason, stats) {
-    $('resultTitle').textContent = title; $('resultReason').textContent = reason;
-    $('resultStats').innerHTML = stats.map((s) => `<div class="stat"><b>${s.value}</b><span class="muted">${s.label}</span></div>`).join('');
+    $('resultTitle').textContent = title;
+    $('resultReason').textContent = reason;
+    const statsEl = $('resultStats');
+    statsEl.textContent = '';
+    for (const s of stats) {
+      const item = document.createElement('div');
+      item.className = 'stat';
+      const val = document.createElement('b');
+      val.textContent = String(s.value);
+      const lbl = document.createElement('span');
+      lbl.className = 'muted';
+      lbl.textContent = String(s.label);
+      item.append(val, lbl);
+      statsEl.appendChild(item);
+    }
     $('resultOnlineStatus').classList.add('hidden');
     $('resultOnlineStatus').textContent = '';
     $('btnRematch').disabled = false;

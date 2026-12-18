@@ -34,7 +34,7 @@
       <button class="card" id="btnMatch">
         <div class="card-ico">🏆</div>
         <h2>Phòng Thi Đấu</h2>
-        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó) hoặc Online qua mã phòng.</p>
+        <p>Luật 8 bi đầy đủ. Đấu với AI (Dễ, Trung bình, Khó), 2 người offline chung máy hoặc Online qua mã phòng.</p>
       </button>
     </div>
     <div class="lobby-actions">
@@ -51,6 +51,7 @@
     <div class="group-title">Chế độ chơi</div>
     <div class="seg" id="segMode">
       <button class="seg-btn active" data-mode="ai">🤖 Đấu với AI</button>
+      <button class="seg-btn" data-mode="local">👥 2 Người (Offline)</button>
       <button class="seg-btn" data-mode="online">🌐 Online</button>
     </div>
     <div id="aiLevelBox">
@@ -59,6 +60,31 @@
         <button class="seg-btn" data-level="easy">Dễ</button>
         <button class="seg-btn active" data-level="medium">Trung bình</button>
         <button class="seg-btn" data-level="hard">Khó</button>
+      </div>
+    </div>
+    <div id="localBox" class="local-box hidden">
+      <div class="local-sec">
+        <div class="local-head">
+          <div class="group-title">Tên người chơi</div>
+          <button class="btn sm ghost" id="btnSwapNames" type="button">⇄ Đổi lượt phá</button>
+        </div>
+        <div class="local-field">
+          <label class="local-label" for="inputPlayer1">
+            <span class="pbadge p1 mono">P1</span>
+            <span>Người chơi 1</span>
+            <span class="local-tag">Phá bi trước</span>
+          </label>
+          <input id="inputPlayer1" class="local-input" type="text" maxlength="24" placeholder="Người chơi 1" autocomplete="off" aria-label="Tên người chơi 1">
+        </div>
+        <div class="local-field">
+          <label class="local-label" for="inputPlayer2">
+            <span class="pbadge p2 mono">P2</span>
+            <span>Người chơi 2</span>
+          </label>
+          <input id="inputPlayer2" class="local-input" type="text" maxlength="24" placeholder="Người chơi 2" autocomplete="off" aria-label="Tên người chơi 2">
+        </div>
+        <p class="local-hint">Hai người thay phiên nhau đánh trên cùng 1 máy tính · Không cần mạng</p>
+        <div id="localNameError" class="local-error" aria-live="polite"></div>
       </div>
     </div>
     <div id="onlineBox" class="online-box hidden">
@@ -162,6 +188,7 @@
   <div class="topbar">
     <div class="top-left">
       <button class="btn glass" id="btnBack">← Sảnh</button>
+      <span class="local-badge hidden" id="localBadge">👥 2 Người · Offline</span>
       <button class="btn glass online-badge hidden" id="onlineBadge" title="Bấm để sao chép mã phòng">
         <span class="status-dot ok" id="onlineDot"></span>
         <span id="onlineBadgeText" class="mono">🌐 Phòng --- --- · 2/2</span>

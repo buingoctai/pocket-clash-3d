@@ -1,6 +1,6 @@
-// Vòng lặp game, máy trạng thái, điều khiển chuột/bàn phím và đồng bộ Online MQTT 5.0.
+// Vòng lặp game, máy trạng thái, điều khiển chuột/bàn phím, chế độ 2P Offline và đồng bộ Online MQTT 5.0.
 import * as THREE from 'three';
-import { R, HL, HW, FOOT, HEAD_X, MAX_ELEV, groupOf, POCKETS } from './constants.js';
+import { R, HL, HW, FOOT, HEAD_X, MAX_ELEV, groupOf, GROUP_NAME, POCKETS } from './constants.js';
 import { World, applyShot, STEP, cloneBalls, restoreBalls } from './physics.js';
 import { Scene3D, computeAim } from './scene.js';
 import { CameraRig, CAM_MODES } from './camera.js';
@@ -9,6 +9,7 @@ import { UI } from './ui.js';
 import { newMatchState, evaluateShot, applyResult, other } from './rules.js';
 import { chooseShot, chooseCuePlacement, validCuePos } from './ai.js';
 import { DRILLS, rackBalls, setupDrill, emptyBalls, place } from './training.js';
+import { DEFAULT_LOCAL_NAMES, normalizePlayerName, nextLocalStarter } from './local.js';
 import {
   RoomNet,
   isValidRoomCode,
@@ -60,6 +61,7 @@ newWorld();
 const humanTurn = () => {
   if (G.mode === 'training') return true;
   if (G.mode !== 'match' || !G.st) return false;
+  if (G.opts.mode === 'local') return true;
   if (G.opts.mode === 'online') {
     return Boolean(G.st && G.online && G.st.current === G.online.role && G.online.connected && G.online.opponentOnline);
   }
@@ -192,6 +194,7 @@ function toLobby(leaveOnline = true, clearUrl = true) {
   G.mode = 'lobby'; G.phase = 'lobby'; G.balls = rackBalls(); newWorld(); G.st = null;
   rig.lobby = true; rig.clearCine(); sc.hideCue(); sc.hideAim(); sc.setZone(null); sc.placeRing.visible = false;
   ui.resetOnlineChat(); ui.setOnlineChatVisible(false);
+  ui.setLocalBadgeVisible(false);
   ui.hide('hud'); ui.hide('result'); ui.hide('matchSetup'); ui.show('lobby'); ui.hideBanner();
   ui.setOnlineBadge({ visible: false }); ui.setControlsLocked(false); ui.resetOnlineSetup();
   syncAimAssistUi();
@@ -204,6 +207,7 @@ function enterGame(mode) {
   setHit(0, 0); setElev(0); resetAim(); G.moveTool = false; ui.setMoveTool(false); G.undo = [];
   rig.clearCine();
   ui.setOnlineChatVisible(mode === 'match' && G.opts.mode === 'online');
+  ui.setLocalBadgeVisible(mode === 'match' && G.opts.mode === 'local');
   updateOnlineHud();
   syncAimAssistUi();
   syncLock();
@@ -234,7 +238,25 @@ function loadDrill(idx) {
   syncLock();
 }
 
-function startMatch(opts) {
+function startMatch(opts, bannerPrefix = '') {
+  if (opts?.mode === 'local') {
+    const rawNames = Array.isArray(opts.names) ? opts.names : DEFAULT_LOCAL_NAMES;
+    const n1 = normalizePlayerName(rawNames[0], DEFAULT_LOCAL_NAMES[0]);
+    const n2 = normalizePlayerName(rawNames[1], DEFAULT_LOCAL_NAMES[1]);
+    const starter = opts.starter === 1 ? 1 : 0;
+    G.opts = { mode: 'local', names: [n1, n2], starter };
+    G.online = null;
+    ui.resetOnlineChat();
+    enterGame('match');
+    G.balls = rackBalls(); newWorld(); G.st = newMatchState();
+    G.st.current = starter;
+    sc.setZone(null);
+    G.balls[0].state = 'play'; putBall(0, HEAD_X - 0.3, 0);
+    G.aim.angle = 0;
+    updatePlayers();
+    beginTurn(true, bannerPrefix, 'good', { switched: false });
+    return;
+  }
   G.opts = { mode: 'ai', level: opts?.level || 'medium' };
   G.online = null;
   ui.resetOnlineChat();
@@ -247,32 +269,58 @@ function startMatch(opts) {
 }
 
 function names() {
+  if (G.opts.mode === 'local') {
+    const pair = Array.isArray(G.opts.names) && G.opts.names.length >= 2
+      ? [G.opts.names[0], G.opts.names[1]]
+      : [...DEFAULT_LOCAL_NAMES];
+    pair.ai = false;
+    pair.local = true;
+    return pair;
+  }
   if (G.opts.mode === 'online' && G.online) {
     const n = G.online.role === 0
       ? ['Bạn (Chủ phòng)', 'Đối thủ (Khách)']
       : ['Đối thủ (Chủ phòng)', 'Bạn (Khách)'];
     n.ai = false;
+    n.local = false;
     return n;
   }
   const lvl = { easy: 'Dễ', medium: 'Trung bình', hard: 'Khó' }[G.opts.level] || 'Trung bình';
   const n = ['Người chơi 1', `AI (${lvl})`];
   n.ai = true;
+  n.local = false;
   return n;
 }
 function updatePlayers() { if (G.st) ui.setPlayers(names(), G.st, G.balls, G.st.current); }
 
 // Bắt đầu lượt mới (prefix: thông báo kết quả cú đánh trước)
-function beginTurn(first = false, prefix = '', kind = 'good') {
+function beginTurn(first = false, prefix = '', kind = 'good', opts = {}) {
   const st = G.st; updatePlayers(); resetAim();
   const who = names()[st.current];
-  const isAI = G.opts.mode !== 'online' && st.current === 1;
+  const isAI = G.opts.mode === 'ai' && st.current === 1;
+  const isLocal = G.opts.mode === 'local';
   const isOnline = G.opts.mode === 'online';
   const isMyTurn = !isOnline || (G.online && st.current === G.online.role);
+  const switched = Boolean(opts?.switched);
   const pre = prefix ? `${prefix} · ` : '';
+
+  if (isLocal && switched) {
+    setHit(0, 0);
+    setElev(0);
+  }
+
+  const pAccent = st.current === 0 ? 'p0' : 'p1';
+
   if (st.ballInHand) {
     if (cue().state !== 'play') { const sp = freeSpot(st.isBreak ? HEAD_X - 0.3 : 0, 0); putBall(0, sp.x, sp.z); cue().state = 'placing'; }
     G.phase = isAI ? 'ai' : 'placing';
-    if (!isAI && isMyTurn) {
+    if (isLocal) {
+      if (st.isBreak) {
+        ui.banner(pre + `${who}: di chuột chọn vị trí bi cái sau vạch đầu bàn, bấm để xác nhận rồi phá bi`, pAccent, 0);
+      } else {
+        ui.banner(pre + `${who}: di chuột chọn vị trí hợp lệ (vòng xanh), bấm để đặt bi cái`, prefix ? kind : pAccent, 0);
+      }
+    } else if (!isAI && isMyTurn) {
       ui.banner(pre + (st.isBreak ? `${who}: di chuột chọn vị trí bi cái sau vạch đầu bàn, bấm để xác nhận rồi phá bi`
         : `${who}: di chuột chọn vị trí hợp lệ (vòng xanh), bấm để đặt bi cái`), prefix ? kind : 'good', 0);
     } else if (isOnline && !isMyTurn) {
@@ -283,7 +331,14 @@ function beginTurn(first = false, prefix = '', kind = 'good') {
   }
   if (G.phase === 'aim') {
     pointAtNearest();
-    if (isOnline && !isMyTurn) {
+    if (isLocal) {
+      const bKind = (prefix && kind === 'foul') ? 'foul' : pAccent;
+      if (switched) {
+        ui.banner(pre + `🔄 Đổi lượt → Lượt của ${who}`, bKind, prefix ? 5500 : 4500);
+      } else {
+        ui.banner(pre + `Lượt của ${who}`, bKind, 3500);
+      }
+    } else if (isOnline && !isMyTurn) {
       ui.banner(pre + `Lượt của ${who}`, prefix ? kind : '', 0);
     } else if (!first || prefix) {
       ui.banner(pre + `Lượt của ${who}`, prefix ? kind : 'good', prefix ? 5500 : 2200);
@@ -468,7 +523,16 @@ function presentMatchShotOutcome(res, prevPlayer = null) {
   const who = names()[shooterIdx];
   const msgs = [];
   if (res.foul) msgs.push(`PHẠM QUY: ${res.reasons.join('; ')}`);
-  if (res.messages) msgs.push(...res.messages);
+  if (res.assign) {
+    msgs.push(`${who} nhận ${GROUP_NAME[res.assign]}`);
+    if (res.messages) {
+      for (const m of res.messages) {
+        if (!/^Bạn nhận\b/.test(m)) msgs.push(m);
+      }
+    }
+  } else if (res.messages) {
+    msgs.push(...res.messages);
+  }
   if (res.respot8) msgs.push('Bi số 8 xuống lỗ trong cú phá – đặt lại lên chấm cuối bàn');
 
   updatePlayers();
@@ -482,7 +546,7 @@ function presentMatchShotOutcome(res, prevPlayer = null) {
   if (res.foul) msgs.push(`${names()[other(st.current)]} phạm quy → ${names()[st.current]} được đặt bi cái tự do`);
   else if (res.switchTurn) msgs.push(`Hết lượt ${who}`);
   else msgs.push(`${who} tiếp tục đánh`);
-  beginTurn(true, msgs.join(' · '), res.foul ? 'foul' : 'good');
+  beginTurn(true, msgs.join(' · '), res.foul ? 'foul' : 'good', { switched: shooterIdx !== st.current });
 }
 
 function showMatchResult() {
@@ -841,6 +905,13 @@ ui.on('ui', () => sound.init());
 ui.on('startTraining', () => { sound.init(); startTraining(0); });
 ui.on('startMatch', (o) => { sound.init(); startMatch(o); });
 ui.on('rematch', () => {
+  if (G.opts.mode === 'local') {
+    const starter = nextLocalStarter(G.opts.starter ?? 0);
+    const localNames = Array.isArray(G.opts.names) ? [...G.opts.names] : [...DEFAULT_LOCAL_NAMES];
+    ui.hide('result');
+    startMatch({ mode: 'local', names: localNames, starter }, `Ván mới · ${localNames[starter]} phá bi trước`);
+    return;
+  }
   if (G.opts.mode !== 'online') {
     ui.hide('result');
     startMatch(G.opts);
